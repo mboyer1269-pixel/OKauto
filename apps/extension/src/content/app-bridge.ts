@@ -1,4 +1,4 @@
-import { isSuiviaWebOrigin } from "@okauto/shared";
+import { isSuiviaWebOrigin } from "@okauto/shared/src/extension";
 
 interface MarketplaceVehicle {
   id: string;

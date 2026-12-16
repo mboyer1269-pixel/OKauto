@@ -5,53 +5,34 @@ import {
   LINK_LISTINGS_MAX_BATCH,
   mergeLinkListingCounts,
   userFacingApiError,
-} from "@okauto/shared";
+} from "@okauto/shared/src/extension";
 import {
+  isMarketplaceItemUrl,
   MARKETPLACE_SELLING_URL,
+  PENDING_PUBLICATION_KEY,
   PENDING_RELIER_KEY,
   shouldBulkRelierOnTabUrl,
 } from "../publication-tracking";
 
-const PENDING_PUBLICATION_KEY = "pendingPublication";
-const DEFAULT_API_URL = "https://suivia.ca";
+import { apiFetch, apiOrigin, getSettings, type Settings } from "../suivia-api";
 
-function isMarketplaceItemUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (
-      /(^|\.)facebook\.com$/i.test(url.hostname) &&
-      /^\/marketplace\/item\/\d+/i.test(url.pathname)
-    );
-  } catch {
-    return false;
-  }
-}
+const COMPOSER_KEY = "marketplaceComposer";
 
-function clearLocalApiKey() {
-  return new Promise<void>((resolve) => {
-    chrome.storage.local.remove(["apiKey"], () => resolve());
-  });
-}
-
-async function extensionFetch(
-  url: string,
-  init: RequestInit,
-): Promise<Response> {
-  const response = await fetch(url, init);
-  if (response.status === 401) {
-    await clearLocalApiKey();
-  }
-  return response;
-}
-
-async function withStoredSettings<T>(
-  run: (settings: { apiKey: string; apiUrl: string }) => Promise<T>,
-): Promise<T> {
-  const result = await chrome.storage.local.get(["apiKey", "apiUrl"]);
-  return run({
-    apiKey: String(result.apiKey ?? ""),
-    apiUrl: String(result.apiUrl ?? DEFAULT_API_URL),
-  });
+function withStoredSettings(run: (settings: Settings) => Promise<void>, sendResponse: SendResponse) {
+  void getSettings().then(async (settings) => {
+    if (!settings.apiKey) {
+      sendResponse({
+        success: false,
+        error: "Connectez l'extension Suivia une seule fois dans ses Réglages avec votre clé personnelle (Suivia > Mon extension), puis réessayez.",
+      });
+      return;
+    }
+    apiOrigin(settings.apiUrl);
+    await run(settings);
+  }).catch(() => sendResponse({
+    success: false,
+    error: "Vérifiez l’adresse de Suivia et votre connexion dans les réglages de l’extension.",
+  }));
 }
 
 type SendResponse = (response: unknown) => void;
@@ -61,25 +42,15 @@ function handleRuntimeMessage(
   sender: chrome.runtime.MessageSender,
   sendResponse: SendResponse,
 ): boolean {
-  if (sender.id && sender.id !== chrome.runtime.id) {
+  if (sender.id !== chrome.runtime.id) {
     sendResponse({ success: false, error: "Expéditeur non autorisé." });
     return false;
   }
-  if (sender.origin && !isAllowedSenderOrigin(sender.origin, sender)) {
+  if (!isAllowedSenderOrigin(sender.origin, message?.type)) {
     sendResponse({ success: false, error: "Origine non autorisée." });
     return false;
   }
 
-  if (message.type === "GET_SETTINGS") {
-    chrome.storage.local.get(["apiKey", "apiUrl"], (result) => {
-      sendResponse(result);
-    });
-    return true;
-  }
-  if (message.type === "CLEAR_LOCAL_API_KEY") {
-    void clearLocalApiKey().then(() => sendResponse({ success: true }));
-    return true;
-  }
   if (message.type === "LISTING_CONFIRMED") {
     const url = String(message.externalUrl ?? "");
     if (!isMarketplaceItemUrl(url)) {
@@ -91,16 +62,11 @@ function handleRuntimeMessage(
       return false;
     }
 
-    void withStoredSettings(async ({ apiKey, apiUrl }) => {
+    withStoredSettings(async (settings) => {
       try {
-        const response = await extensionFetch(`${apiUrl}/api/v1/extension/events`, {
+        const response = await apiFetch("/api/v1/extension/events", settings, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-API-Key": apiKey,
-          },
           body: JSON.stringify({
-            apiKey,
             eventType: "listing_created",
             vehicleId: message.vehicleId,
             metadata: {
@@ -131,7 +97,21 @@ function handleRuntimeMessage(
           error: "Suivia Auto est inaccessible. Réessayez depuis l’annonce.",
         });
       }
-    });
+    }, sendResponse);
+    return true;
+  }
+  if (message.type === "CLAIM_MARKETPLACE_FORM") {
+    void chrome.storage.session.get(COMPOSER_KEY).then(async (stored) => {
+      const target = stored[COMPOSER_KEY];
+      if (sender.tab?.id == null || target?.tabId !== sender.tab.id ||
+          target.startedAt !== message.startedAt || target.vehicleId !== message.vehicleId ||
+          Date.now() - target.startedAt > 10 * 60 * 1000) {
+        sendResponse({ success: false });
+        return;
+      }
+      await chrome.storage.session.remove(COMPOSER_KEY);
+      sendResponse({ success: true });
+    }).catch(() => sendResponse({ success: false }));
     return true;
   }
   if (message.type === "START_MARKETPLACE") {
@@ -144,38 +124,40 @@ function handleRuntimeMessage(
       return false;
     }
 
-    chrome.storage.local.set(
-      {
-        [PENDING_PUBLICATION_KEY]: { vehicle, startedAt: Date.now() },
-      },
-      () => {
-        chrome.tabs.create(
-          { url: "https://www.facebook.com/marketplace/create/vehicle" },
-          () => {
-            if (chrome.runtime.lastError) {
-              sendResponse({
-                success: false,
-                error: "Marketplace n’a pas pu être ouvert.",
-              });
-              return;
-            }
-            sendResponse({ success: true });
-          },
-        );
-      },
-    );
+    withStoredSettings(async () => {
+      // Bind this preparation to a single tab before Facebook can start loading.
+      const tab = await chrome.tabs.create({ url: "about:blank", active: false });
+      if (tab.id == null) throw new Error("Onglet inaccessible");
+      const pending = { vehicle, startedAt: Date.now() };
+      try {
+        await chrome.storage.session.set({
+          [COMPOSER_KEY]: { tabId: tab.id, startedAt: pending.startedAt, vehicleId: vehicle.id },
+        });
+        await chrome.storage.local.set({ [PENDING_PUBLICATION_KEY]: pending });
+        await chrome.tabs.update(tab.id, {
+          url: "https://www.facebook.com/marketplace/create/vehicle", active: true,
+        });
+      } catch {
+        await chrome.tabs.remove(tab.id).catch(() => {});
+        const stored = await chrome.storage.local.get(PENDING_PUBLICATION_KEY);
+        if (stored[PENDING_PUBLICATION_KEY]?.startedAt === pending.startedAt) {
+          await chrome.storage.local.remove(PENDING_PUBLICATION_KEY);
+        }
+        sendResponse({ success: false, error: "Marketplace n’a pas pu être ouvert." });
+        return;
+      }
+      sendResponse({ success: true });
+    }, sendResponse);
     return true;
   }
   if (message.type === "GET_VEHICLE_PHOTO") {
-    void withStoredSettings(async ({ apiKey, apiUrl }) => {
+    withStoredSettings(async (settings) => {
       try {
         const vehicleId = encodeURIComponent(String(message.vehicleId ?? ""));
         const index = Number.isInteger(message.index) ? message.index : 0;
-        const response = await extensionFetch(
-          `${apiUrl}/api/v1/extension/photos/${vehicleId}?index=${index}`,
-          {
-            headers: { "X-API-Key": apiKey },
-          },
+        const response = await apiFetch(
+          `/api/v1/extension/photos/${vehicleId}?index=${index}`,
+          settings,
         );
         if (!response.ok) {
           const data = await response.json().catch(() => ({}));
@@ -210,11 +192,11 @@ function handleRuntimeMessage(
           error: "La photo n’a pas pu être préparée.",
         });
       }
-    });
+    }, sendResponse);
     return true;
   }
   if (message.type === "LINK_LISTINGS") {
-    void withStoredSettings(async ({ apiKey, apiUrl }) => {
+    withStoredSettings(async (settings) => {
       try {
         const listings = Array.isArray(message.listings) ? message.listings : [];
         if (listings.length === 0) {
@@ -228,15 +210,11 @@ function handleRuntimeMessage(
         let counts = emptyLinkListingCounts();
         const results: unknown[] = [];
         for (const batch of batches) {
-          const response = await extensionFetch(
-            `${apiUrl}/api/v1/extension/link-listings`,
+          const response = await apiFetch(
+            "/api/v1/extension/link-listings", settings,
             {
               method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "X-API-Key": apiKey,
-              },
-              body: JSON.stringify({ apiKey, listings: batch }),
+              body: JSON.stringify({ listings: batch }),
             },
           );
           const data = await response.json().catch(() => ({}));
@@ -262,56 +240,44 @@ function handleRuntimeMessage(
           error: "Suivia Auto est inaccessible. Réessayez Relier mes annonces.",
         });
       }
-    });
+    }, sendResponse);
     return true;
   }
   if (message.type === "RELIER_LISTINGS") {
-    chrome.tabs.query({ url: "https://www.facebook.com/marketplace/*" }, (tabs) => {
-      const preferred =
-        tabs.find((tab) => shouldBulkRelierOnTabUrl(tab.url));
-      if (preferred?.id) {
-        chrome.tabs.update(preferred.id, { active: true });
-        chrome.tabs.sendMessage(
-          preferred.id,
-          { type: "RELIER_LISTINGS" },
-          (response) => {
-            if (chrome.runtime.lastError) {
-              sendResponse({
-                success: false,
-                error:
-                  "Ouvrez un onglet Facebook Marketplace connecté, puis relancez Relier mes annonces.",
-              });
-              return;
-            }
-            sendResponse(response ?? { success: false });
-          },
-        );
-        return;
+    withStoredSettings(async () => {
+      const tabs = await chrome.tabs.query({ url: "https://www.facebook.com/marketplace/*" });
+      const preferred = tabs.find((tab) => shouldBulkRelierOnTabUrl(tab.url));
+      if (preferred?.id != null) {
+        try {
+          await chrome.tabs.update(preferred.id, { active: true });
+          const result = await chrome.tabs.sendMessage(preferred.id, { type: "RELIER_LISTINGS" });
+          sendResponse(result ?? { success: false });
+          return;
+        } catch {
+          // An old tab may no longer contain the current extension's content script.
+        }
       }
-      chrome.storage.local.set({ [PENDING_RELIER_KEY]: true }, () => {
-        chrome.tabs.create({ url: MARKETPLACE_SELLING_URL }, () => {
-          sendResponse({
-            success: true,
-            openedSellingPage: true,
-            error:
-              "Onglet Facebook ouvert. Connectez-vous si besoin : Relier lira vos annonces dans cet onglet.",
-          });
+      await chrome.storage.local.set({ [PENDING_RELIER_KEY]: true });
+      try {
+        await chrome.tabs.create({ url: MARKETPLACE_SELLING_URL });
+        sendResponse({
+          success: true,
+          openedSellingPage: true,
+          error: "Onglet Facebook ouvert. Connectez-vous pour relier vos annonces.",
         });
-      });
-    });
+      } catch {
+        await chrome.storage.local.remove(PENDING_RELIER_KEY);
+        sendResponse({ success: false, error: "Impossible d’ouvrir vos annonces Marketplace." });
+      }
+    }, sendResponse);
     return true;
   }
   if (message.type === "REPORT_EXTENSION_EVENT") {
-    void withStoredSettings(async ({ apiKey, apiUrl }) => {
+    withStoredSettings(async (settings) => {
       try {
-        const response = await extensionFetch(`${apiUrl}/api/v1/extension/events`, {
+        const response = await apiFetch("/api/v1/extension/events", settings, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-API-Key": apiKey,
-          },
           body: JSON.stringify({
-            apiKey,
             eventType: message.eventType,
             vehicleId: message.vehicleId,
             listingId: message.listingId,
@@ -335,44 +301,27 @@ function handleRuntimeMessage(
             "Suivia Auto est inaccessible. L’erreur de formulaire n’a pas pu être enregistrée.",
         });
       }
-    });
+    }, sendResponse);
     return true;
   }
   return false;
 }
 
-function isAllowedSenderOrigin(
-  origin: string,
-  sender: chrome.runtime.MessageSender,
-): boolean {
-  if (sender.tab?.url) {
-    try {
-      const tabOrigin = new URL(sender.tab.url).origin;
-      if (/(^|\.)facebook\.com$/i.test(new URL(sender.tab.url).hostname)) {
-        return origin === tabOrigin || origin === "https://www.facebook.com";
-      }
-    } catch {
-      // Fall through to Suivia check.
-    }
+// The website only uses app-bridge. Never expose a general-purpose external listener.
+function isAllowedSenderOrigin(origin: string | undefined, type: unknown): boolean {
+  if (origin === `chrome-extension://${chrome.runtime.id}`) {
+    return type === "LISTING_CONFIRMED" || type === "START_MARKETPLACE" || type === "RELIER_LISTINGS";
   }
-  if (origin.startsWith("chrome-extension://")) {
-    return origin === `chrome-extension://${chrome.runtime.id}`;
+  if (isSuiviaWebOrigin(origin)) {
+    return type === "START_MARKETPLACE" || type === "RELIER_LISTINGS";
   }
-  return isSuiviaWebOrigin(origin);
+  return origin === "https://www.facebook.com" && (
+    type === "LISTING_CONFIRMED" || type === "GET_VEHICLE_PHOTO" ||
+    type === "LINK_LISTINGS" || type === "REPORT_EXTENSION_EVENT" ||
+    type === "CLAIM_MARKETPLACE_FORM"
+  );
 }
-
-chrome.runtime.onInstalled.addListener(() => {
-  console.log("Suivia Auto Listing Assistant installed");
-});
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) =>
   handleRuntimeMessage(message, sender, sendResponse),
 );
-
-chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
-  if (!isSuiviaWebOrigin(sender.origin)) {
-    sendResponse({ success: false, error: "Origine non autorisée." });
-    return false;
-  }
-  return handleRuntimeMessage(message, sender, sendResponse);
-});

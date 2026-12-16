@@ -32,7 +32,7 @@ export async function GET(
       include: {
         photos: { orderBy: { sortOrder: "asc" } },
         listings: {
-          where: { status: "ACTIVE", userId: auth.user.id },
+          where: { status: "ACTIVE", platform: "facebook_marketplace", userId: auth.user.id },
           select: { id: true },
         },
         marketplaceDrafts: {

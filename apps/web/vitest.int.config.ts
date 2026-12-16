@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => {
       environment: "node",
       exclude: ["**/node_modules/**", "**/e2e/**", "**/*.unit.test.ts"],
       fileParallelism: false,
-      poolOptions: { forks: { singleFork: true } },
+      maxWorkers: 1,
       globalSetup: ["../../packages/database/test/global-setup.ts"],
       server: {
         deps: {

@@ -1,30 +1,34 @@
-import { prisma } from '@okauto/database';
-import { bulkUpdateVehiclesSchema } from '@okauto/shared';
-import { withAuth, jsonResponse, parseBody } from '@/lib/api';
-import { notifySoldVehicle } from '@/lib/services';
+import { prisma } from "@okauto/database";
+import { bulkUpdateVehiclesSchema } from "@okauto/shared";
+import { withAuth, jsonResponse, parseBody } from "@/lib/api";
+import {
+  lockVehicleRows,
+  updateVehicleInTransaction,
+  validateVehicleAssignee,
+} from "@/lib/vehicle-mutations";
 
 export const POST = withAuth(
   async (request, { auth }) => {
-    const body = await parseBody<unknown>(request);
-    const data = bulkUpdateVehiclesSchema.parse(body);
-
-    const updateData: Record<string, unknown> = {};
-    if (data.status) updateData.status = data.status;
-    if (data.assignedToId !== undefined) updateData.assignedToId = data.assignedToId;
-    if (data.status === 'SOLD') updateData.soldAt = new Date();
-
-    const result = await prisma.vehicle.updateMany({
-      where: { id: { in: data.vehicleIds }, organizationId: auth.orgId },
-      data: updateData,
-    });
-
-    if (data.status === 'SOLD') {
-      for (const id of data.vehicleIds) {
-        await notifySoldVehicle(id, auth.orgId);
+    const data = bulkUpdateVehiclesSchema.parse(
+      await parseBody<unknown>(request),
+    );
+    const result = await prisma.$transaction(async (tx) => {
+      await validateVehicleAssignee(auth.orgId, data.assignedToId, tx);
+      await lockVehicleRows(tx, auth.orgId, data.vehicleIds);
+      const vehicles = await tx.vehicle.findMany({
+        where: { id: { in: data.vehicleIds }, organizationId: auth.orgId },
+        select: { id: true },
+        orderBy: { id: "asc" },
+      });
+      for (const vehicle of vehicles) {
+        await updateVehicleInTransaction(tx, auth.orgId, vehicle.id, {
+          status: data.status,
+          assignedToId: data.assignedToId,
+        });
       }
-    }
-
-    return jsonResponse({ updated: result.count });
+      return { updated: vehicles.length };
+    });
+    return jsonResponse(result);
   },
-  { minRole: 'MANAGER' }
+  { minRole: "MANAGER" },
 );

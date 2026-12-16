@@ -11,7 +11,9 @@ import { authenticateExtensionApiKey } from "@/lib/extension-auth";
 export async function POST(request: NextRequest) {
   try {
     const body = await parseBody<{ apiKey: string }>(request);
-    const authResult = await authenticateExtensionApiKey(body.apiKey ?? null);
+    const authResult = await authenticateExtensionApiKey(
+      request.headers.get("x-api-key") ?? body?.apiKey ?? null,
+    );
     if (!authResult.ok) return authResult.response;
     const auth = authResult.auth;
 
@@ -88,11 +90,11 @@ export async function GET(request: NextRequest) {
           photos: { orderBy: { sortOrder: "asc" }, take: 1 },
           _count: { select: { photos: true } },
           listings: {
-            where: { status: "ACTIVE", userId: auth.user.id },
+            where: { status: "ACTIVE", platform: "facebook_marketplace", userId: auth.user.id },
             select: { id: true, status: true },
           },
         },
-        orderBy: { updatedAt: "desc" },
+        orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
         skip: (page - 1) * limit,
         take: limit,
       }),

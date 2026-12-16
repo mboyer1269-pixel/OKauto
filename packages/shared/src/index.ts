@@ -69,9 +69,7 @@ export const createAccessRequestSchema = z.object({
     .transform((value) => (value ? value : undefined)),
   message: z.string().trim().min(1).max(2000),
   consent: z.literal(true, {
-    errorMap: () => ({
-      message: "Le consentement est requis pour envoyer la demande.",
-    }),
+    error: "Le consentement est requis pour envoyer la demande.",
   }),
 });
 
@@ -197,7 +195,7 @@ export const extensionEventSchema = z.object({
   ]),
   vehicleId: z.string(),
   listingId: z.string().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const linkListingsSchema = z.object({
@@ -312,17 +310,21 @@ export type UpdateMarketplaceDraftInput = z.infer<
 export type ExtensionEventInput = z.infer<typeof extensionEventSchema>;
 
 // Sync source schemas
-export const createSyncSourceSchema = z.object({
+const syncSourceSchema = z.object({
   name: z.string().min(1).max(200),
   url: z.string().url(),
-  adapter: z
-    .enum(["generic", "dealer-json", "json-ld", "d2c"])
-    .default("generic"),
+  adapter: z.enum(["generic", "dealer-json", "json-ld", "d2c"]),
   isActive: z.boolean().optional(),
-  intervalMinutes: z.number().int().min(5).max(10080).default(60),
+  intervalMinutes: z.number().int().min(5).max(10080),
 });
 
-export const updateSyncSourceSchema = createSyncSourceSchema.partial();
+// Zod 4 applies nested defaults even in a partial schema. A PATCH must
+// preserve the existing adapter and schedule when they are omitted.
+export const createSyncSourceSchema = syncSourceSchema.extend({
+  adapter: syncSourceSchema.shape.adapter.default("generic"),
+  intervalMinutes: syncSourceSchema.shape.intervalMinutes.default(60),
+});
+export const updateSyncSourceSchema = syncSourceSchema.partial();
 
 export const presignPhotoSchema = z.object({
   vehicleId: z.string(),
@@ -336,11 +338,6 @@ export const addPhotoSchema = z.object({
   sortOrder: z.number().int().optional(),
   isPrimary: z.boolean().optional(),
 });
-
-const optionalEmail = z.preprocess(
-  (value) => (value === "" ? null : value),
-  z.string().trim().email().nullable().optional(),
-);
 
 export type CreateSyncSourceInput = z.infer<typeof createSyncSourceSchema>;
 export type UpdateSyncSourceInput = z.infer<typeof updateSyncSourceSchema>;

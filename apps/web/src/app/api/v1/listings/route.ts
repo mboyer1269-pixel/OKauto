@@ -23,10 +23,7 @@ import {
 } from "@/lib/api";
 import { createAuditLog } from "@/lib/auth";
 import { listingHealthPayload } from "@/lib/sales-ops";
-import {
-  ListingGuardError,
-  withListingCreateLock,
-} from "@/lib/listing-guards";
+import { ListingGuardError, withListingCreateLock } from "@/lib/listing-guards";
 
 export const GET = withAuth(async (request, { auth }) => {
   const url = new URL(request.url);
@@ -55,38 +52,10 @@ export const GET = withAuth(async (request, { auth }) => {
     ? {}
     : { userId: auth.sub };
 
-  const [listings, total, countsByStatus, activeForHealth, listingsToRemove] =
-    await Promise.all([
-    prisma.listing.findMany({
-      where,
-      include: {
-        vehicle: {
-          include: {
-            photos: { where: { isPrimary: true }, take: 1 },
-            syncSource: {
-              select: {
-                isActive: true,
-                lastSyncStatus: true,
-                lastSyncAt: true,
-              },
-            },
-          },
-        },
-        user: { select: { id: true, name: true, email: true } },
-        events: { orderBy: { createdAt: "desc" }, take: 5 },
-      },
-      orderBy: { listedAt: "desc" },
-      skip: (page - 1) * limit,
-      take: limit,
-    }),
-    prisma.listing.count({ where }),
-    prisma.listing.groupBy({
-      by: ["status"],
-      where: {
-        organizationId: auth.orgId,
-        ...(scope === "team" ? {} : { userId: auth.sub }),
-      },
-      _count: { _all: true },
+  const [organization, activeForHealth] = await Promise.all([
+    prisma.organization.findUnique({
+      where: { id: auth.orgId },
+      select: { listingRenewalDays: true },
     }),
     prisma.listing.findMany({
       where: {
@@ -97,73 +66,119 @@ export const GET = withAuth(async (request, { auth }) => {
       },
       include: { vehicle: { select: { price: true } } },
     }),
-    prisma.listing.findMany({
-      where: {
-        organizationId: auth.orgId,
-        ...removalScope,
-        ...listingNeedsMarketplaceRemovalWhere(staleUnseenIds),
-      },
-      include: {
-        vehicle: {
-          select: {
-            id: true,
-            year: true,
-            make: true,
-            model: true,
-            stockNumber: true,
-            status: true,
-            feedAbsenceStatus: true,
-          },
-        },
-        user: { select: { name: true } },
-      },
-      orderBy: { listedAt: "asc" },
-      take: 25,
-    }),
   ]);
+  const renewalDays = organization?.listingRenewalDays;
+  if (healthFilter === "price" || healthFilter === "renew") {
+    where.id = {
+      in: activeForHealth
+        .filter((listing) => {
+          const health = listingHealthPayload(listing, renewalDays);
+          return healthFilter === "price"
+            ? Boolean(health.priceMismatch)
+            : health.renewDue;
+        })
+        .map((listing) => listing.id),
+    };
+  }
+
+  const [listings, total, countsByStatus, listingsToRemove] = await Promise.all(
+    [
+      prisma.listing.findMany({
+        where,
+        include: {
+          vehicle: {
+            include: {
+              photos: { where: { isPrimary: true }, take: 1 },
+              syncSource: {
+                select: {
+                  isActive: true,
+                  lastSyncStatus: true,
+                  lastSyncAt: true,
+                },
+              },
+            },
+          },
+          user: { select: { id: true, name: true, email: true } },
+          events: { orderBy: { createdAt: "desc" }, take: 5 },
+        },
+        orderBy: { listedAt: "desc" },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.listing.count({ where }),
+      prisma.listing.groupBy({
+        by: ["status"],
+        where: {
+          organizationId: auth.orgId,
+          ...(scope === "team" ? {} : { userId: auth.sub }),
+        },
+        _count: { _all: true },
+      }),
+      prisma.listing.findMany({
+        where: {
+          organizationId: auth.orgId,
+          ...removalScope,
+          ...listingNeedsMarketplaceRemovalWhere(staleUnseenIds),
+        },
+        include: {
+          vehicle: {
+            select: {
+              id: true,
+              year: true,
+              make: true,
+              model: true,
+              stockNumber: true,
+              status: true,
+              feedAbsenceStatus: true,
+            },
+          },
+          user: { select: { name: true } },
+        },
+        orderBy: { listedAt: "asc" },
+        take: 25,
+      }),
+    ],
+  );
 
   const counts = Object.fromEntries(
     countsByStatus.map((entry) => [entry.status, entry._count._all]),
   ) as Record<string, number>;
   const priceMismatches = activeForHealth.filter(
-    (listing) => listingHealthPayload(listing).priceMismatch,
+    (listing) => listingHealthPayload(listing, renewalDays).priceMismatch,
   );
   counts.PRICE_MISMATCH = priceMismatches.length;
-  const listingsToCorrect = priceMismatches.length ? await prisma.listing.findMany({
-    where: { ...where, status: "ACTIVE", id: { in: priceMismatches.map((listing) => listing.id) } },
-    include: {
-      user: { select: { name: true } },
-      vehicle: { include: { photos: { where: { isPrimary: true }, take: 1 } } },
-    },
-    orderBy: { listedAt: "asc" },
-  }) : [];
+  const listingsToCorrect = priceMismatches.length
+    ? await prisma.listing.findMany({
+        where: {
+          ...where,
+          status: "ACTIVE",
+          id: { in: priceMismatches.map((listing) => listing.id) },
+        },
+        include: {
+          user: { select: { name: true } },
+          vehicle: {
+            include: { photos: { where: { isPrimary: true }, take: 1 } },
+          },
+        },
+        orderBy: { listedAt: "asc" },
+      })
+    : [];
   counts.RENEW_DUE = activeForHealth.filter(
-    (listing) => listingHealthPayload(listing).renewDue,
+    (listing) => listingHealthPayload(listing, renewalDays).renewDue,
   ).length;
 
-  const withHealth = listings
-    .map((listing) => ({
-      ...listing,
-      health: listingHealthPayload(listing),
-      hoursStale: listingHealthPayload(listing).hoursStale,
-    }))
-    .filter((listing) => {
-      if (healthFilter === "price") {
-        return (
-          Boolean(listing.health.priceMismatch) &&
-          isOnSaleVehicle(listing.vehicle)
-        );
-      }
-      if (healthFilter === "renew") {
-        return listing.health.renewDue && isOnSaleVehicle(listing.vehicle);
-      }
-      return true;
-    });
+  const withHealth = listings.map((listing) => {
+    const health = listingHealthPayload(listing, renewalDays);
+    return { ...listing, health, hoursStale: health.hoursStale };
+  });
 
   return jsonResponse({
     listings: withHealth,
     listingsToRemove,
-    listingsToCorrect: listingsToCorrect.map((listing) => ({ ...listing, health: listingHealthPayload(listing) })),
+    listingsToCorrect: listingsToCorrect.map((listing) => ({
+      ...listing,
+      health: listingHealthPayload(listing, renewalDays),
+    })),
     counts,
     pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
   });
@@ -278,14 +293,14 @@ export const POST = withAuth(async (request, { auth }) => {
             vehicleId: data.vehicleId,
             userId: auth.sub,
             platform: data.platform,
-            externalUrl:
-              marketplaceIdentity?.externalUrl ?? data.externalUrl,
+            externalUrl: marketplaceIdentity?.externalUrl ?? data.externalUrl,
             externalId:
               marketplaceIdentity?.externalId ?? data.externalId ?? null,
             priceAtListing: data.priceAtListing ?? vehicle.price,
             marketplacePrice: data.priceAtListing ?? vehicle.price,
             lastPriceConfirmedAt: new Date(),
-            titleAtListing: draft?.title || generateMarketplaceTitle(vehicleData),
+            titleAtListing:
+              draft?.title || generateMarketplaceTitle(vehicleData),
             descriptionAtListing:
               draft?.description || generateTemplateDescription(vehicleData),
             photoUrlsAtListing: photoUrls,

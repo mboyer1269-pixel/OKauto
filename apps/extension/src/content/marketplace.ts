@@ -11,10 +11,11 @@ import {
   mergeLinkListingCounts,
   emptyLinkListingCounts,
   withStockInTitle,
-} from "@okauto/shared";
+} from "@okauto/shared/src/extension";
 import {
   assignFilesToInput,
   countPhotoThumbnails,
+  findPhotoFileInput,
   photoResponseToFile,
   waitForPhotoFileInput,
   waitForPhotoThumbnails,
@@ -148,6 +149,7 @@ const SELECTORS = {
       '[role="combobox"][aria-label*="Fuel type" i]',
     ],
     transmission: [
+      '[role="combobox"][aria-label*="Boîte de vitesses" i]',
       '[role="combobox"][aria-label*="Boîte de vitesse" i]',
       '[role="combobox"][aria-label*="Transmission" i]',
     ],
@@ -235,6 +237,32 @@ function setInputValue(el: HTMLElement, value: string) {
     el.dispatchEvent(new Event("change", { bubbles: true }));
     el.dispatchEvent(new Event("blur", { bubbles: true }));
     el.blur();
+  }
+}
+
+async function fillNumber(
+  report: FillReport,
+  field: "price" | "mileage",
+  label: string,
+  el: HTMLElement,
+  amount: number,
+) {
+  const expected = String(Math.round(amount));
+  setInputValue(el, expected);
+  // React may replace the input or undo the edit after blur.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const current = findElement(SELECTORS.v1[field],
+    field === "price" ? ["Prix", "Price"] : ["Kilométrage", "Mileage"]);
+  const raw = current instanceof HTMLInputElement ? current.value.trim() : "";
+  const digits = raw.replace(/[$\s]/g, "").replace(/(?:CAD|km)$/i, "")
+    .replace(/[.,]00$/, "").replace(/[.,](?=\d{3}(?:[.,]|$))/g, "");
+  if (digits === expected) {
+    report.filled.push(label);
+  } else {
+    report.issues.push({
+      field, step: `fill_${field}`, reason: "partial",
+      message: `Saisie du ${label} non confirmée par Facebook. Vérifiez la valeur attendue de ${expected} ${field === "price" ? "$" : "km"}.`,
+    });
   }
 }
 
@@ -382,9 +410,24 @@ async function selectComboboxOption(
   fieldLabels: string[],
   optionLabels: string[],
 ): Promise<"ok" | "missing_field" | "missing_option"> {
-  const combobox = await waitForElement(selectors, fieldLabels);
+  // Vehicle type selection can temporarily leave the old text make input
+  // mounted while React loads the make dropdown. Wait for the actual control.
+  const findCombobox = () => {
+    const candidate = findElement(selectors, fieldLabels);
+    return candidate?.matches('[role="combobox"]') &&
+      !candidate.matches(':disabled, [aria-disabled="true"]') ? candidate : null;
+  };
+  if (!findCombobox()) await waitForPredicate(() => findCombobox() != null, 3500);
+  let combobox = findCombobox();
   if (!combobox) return "missing_field";
 
+  // Facebook does not always mount a popup for an offscreen/unfocused anchor.
+  combobox.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  combobox.focus({ preventScroll: true });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  combobox = findCombobox() ?? combobox;
+  if (!combobox.isConnected) return "missing_field";
+  combobox.focus({ preventScroll: true });
   combobox.click();
   let option: HTMLElement | undefined;
   const normalizedLabels = optionLabels.map(normalizeOptionText);
@@ -420,9 +463,24 @@ async function selectComboboxOption(
     return "missing_option";
   }
 
+  option.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  option.focus({ preventScroll: true });
   option.click();
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  return "ok";
+  // A click is not proof that React committed the selected value.
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const current = findElement(selectors, fieldLabels);
+    if (current) {
+      const value = current instanceof HTMLInputElement ? current.value : current.getAttribute("aria-valuetext");
+      let text = normalizeOptionText(current.textContent ?? "");
+      const prefix = fieldLabels.map(normalizeOptionText).find(label => text.startsWith(label));
+      if (prefix) text = text.slice(prefix.length).trim();
+      if (normalizedLabels.includes(normalizeOptionText(value ?? "")) || normalizedLabels.includes(text)) return "ok";
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  combobox.focus({ preventScroll: true });
+  combobox.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+  return "missing_option";
 }
 
 function bodyStyleLabels(value?: string) {
@@ -430,9 +488,9 @@ function bodyStyleLabels(value?: string) {
   if (/suv|vus|utilitaire|crossover|multisegment/.test(normalized)) return ["VUS", "SUV", "Véhicule utilitaire sport", "Sport utility vehicle"];
   if (/truck|camion|pickup/.test(normalized)) return ["Camion","Camionnette","Truck","Pickup truck"];
   if (/sedan|berline/.test(normalized)) return ["Berline","Sedan"];
-  if (/hatch|hayon/.test(normalized)) return ["Hayon","Hatchback"];
-  if (/coupe|coupé/.test(normalized)) return ["Coupé"];
-  if (/convertible|cabriolet/.test(normalized)) return ["Cabriolet"];
+  if (/hatch|hayon/.test(normalized)) return ["À hayon","Hayon","Hatchback"];
+  if (/coupe|coupé/.test(normalized)) return ["Coupé","Coupe"];
+  if (/convertible|cabriolet|décapotable/.test(normalized)) return ["Décapotable","Cabriolet","Convertible"];
   if (/wagon|estate/.test(normalized)) return ["Familiale","Wagon","Estate"];
   if (/van|monospace/.test(normalized)) return ["Monospace","Minifourgonnette","Minivan","Van"];
   return [];
@@ -471,9 +529,9 @@ function fuelLabels(value?: string) {
 function transmissionLabels(value?: string) {
   const normalized = normalizeOptionText(value ?? "");
   if (/manual|manuelle|manuel/.test(normalized))
-    return ["Transmission manuelle", "Manuelle", "Manual"];
+    return ["Boîte de vitesses manuelle", "Transmission manuelle", "Manuelle", "Manual"];
   if (/auto|dsg|cvt/.test(normalized))
-    return ["Transmission automatique", "Automatique", "Automatic"];
+    return ["Boîte de vitesses automatique", "Transmission automatique", "Automatique", "Automatic"];
   return [];
 }
 
@@ -523,9 +581,11 @@ async function fillForm(vehicle: VehiclePayload, composer: number): Promise<Fill
       await selectComboboxOption(
         selectors.vehicleType,
         ["Type de véhicule", "Vehicle type"],
-        ["Voiture/Camion", "Car/Truck"],
+        // Selecting the type mounts the make dropdown and vehicle details.
+        // Facebook's fr-CA composer now uses "Voiture ou camion".
+        ["Voiture ou camion", "Voiture/Camion", "Voiture / Camion", "Car/Truck", "Car / Truck", "Car or truck"],
       ),
-      "Voiture/Camion",
+      "Voiture ou camion",
     );
 
     currentField = "year";
@@ -569,7 +629,7 @@ async function fillForm(vehicle: VehiclePayload, composer: number): Promise<Fill
       report.issues.push(missingFieldIssue("model", "fill_model"));
     }
 
-    if (vehicle.mileage != null) {
+    if (vehicle.mileage != null && Number.isFinite(vehicle.mileage) && vehicle.mileage >= 0) {
       currentField = "mileage";
       currentStep = "fill_mileage";
       const mileageEl = await waitForElement(selectors.mileage, [
@@ -577,11 +637,13 @@ async function fillForm(vehicle: VehiclePayload, composer: number): Promise<Fill
         "Mileage",
       ]);
       if (mileageEl) {
-        setInputValue(mileageEl, String(Math.round(vehicle.mileage)));
-        report.filled.push("kilométrage");
+        await fillNumber(report, "mileage", "kilométrage", mileageEl, vehicle.mileage);
       } else {
         report.issues.push(missingFieldIssue("mileage", "fill_mileage"));
       }
+    } else {
+      report.issues.push({ field: "mileage", step: "fill_mileage", reason: "partial",
+        message: "Kilométrage absent ou invalide. Vérifiez le compteur avant de publier." });
     }
 
     if (vehicle.vin?.trim()) {
@@ -624,16 +686,18 @@ async function fillForm(vehicle: VehiclePayload, composer: number): Promise<Fill
       report.filled.push("titre");
     }
 
-    if (vehicle.price) {
+    if (vehicle.price != null && Number.isFinite(vehicle.price) && Math.round(vehicle.price) > 0) {
       currentField = "price";
       currentStep = "fill_price";
       const priceEl = await waitForElement(selectors.price, ["Prix", "Price"]);
       if (priceEl) {
-        setInputValue(priceEl, String(Math.round(vehicle.price)));
-        report.filled.push("prix");
+        await fillNumber(report, "price", "prix", priceEl, vehicle.price);
       } else {
         report.issues.push(missingFieldIssue("price", "fill_price"));
       }
+    } else {
+      report.issues.push({ field: "price", step: "fill_price", reason: "partial",
+        message: "Prix absent ou invalide. Confirmez le prix de vente avant de publier." });
     }
 
     // Prefer the package reviewed in Suivia Auto, which includes the dealership's
@@ -684,7 +748,7 @@ async function fillForm(vehicle: VehiclePayload, composer: number): Promise<Fill
         ["Couleur extérieure", "Exterior color"],
         mappedExteriorColorLabels,
       );
-      if (result === "ok") report.filled.push("couleur extérieure");
+      recordCombobox(report, "exteriorColor", "couleur extérieure", result, vehicle.exteriorColor!);
     }
 
     const mappedFuelLabels = fuelLabels(vehicle.fuelType);
@@ -696,7 +760,7 @@ async function fillForm(vehicle: VehiclePayload, composer: number): Promise<Fill
         ["Type de carburant", "Fuel type"],
         mappedFuelLabels,
       );
-      if (result === "ok") report.filled.push("carburant");
+      recordCombobox(report, "fuelType", "carburant", result, vehicle.fuelType!);
     }
 
     const mappedTransmissionLabels = transmissionLabels(vehicle.transmission);
@@ -705,10 +769,19 @@ async function fillForm(vehicle: VehiclePayload, composer: number): Promise<Fill
       currentStep = "select_transmission";
       const result = await selectComboboxOption(
         selectors.transmission,
-        ["Boîte de vitesse", "Transmission"],
+        ["Boîte de vitesses", "Boîte de vitesse", "Transmission"],
         mappedTransmissionLabels,
       );
-      if (result === "ok") report.filled.push("transmission");
+      recordCombobox(report, "transmission", "transmission", result, vehicle.transmission!);
+    }
+
+    const condition = findElement([
+      '[role="combobox"][aria-label*="État du véhicule" i]',
+      '[role="combobox"][aria-label*="Vehicle condition" i]',
+    ], ["État du véhicule", "Vehicle condition"]);
+    if (condition) {
+      report.issues.push({ field: "condition", step: "review_condition", reason: "partial",
+        message: "Vérifiez vous-même l’état du véhicule dans Facebook avant de publier." });
     }
 
     currentField = "photos";
@@ -865,7 +938,7 @@ function showPreparationBanner(vehicle: VehiclePayload, report: FillReport) {
   const tone = report.issues.length > 0 ? "red" : "blue";
   mountAssistBanner(
     vehicle,
-    `${formatPreparationStatus(report)} Vérifiez, puis publiez dans Facebook; Suivia Auto détectera l’annonce à confirmer sans devoir l’ouvrir.`,
+    `${formatPreparationStatus(report)} Vérifiez les renseignements et les photos avant de publier dans Facebook.`,
     { tone },
   );
 }
@@ -1119,9 +1192,8 @@ function beginPendingFlow(pending: PendingPublication<VehiclePayload>) {
     void waitForPredicate(
       () =>
         Boolean(
-          document.querySelector(
-            '[role="combobox"][aria-label*="Type de véhicule" i], [role="combobox"][aria-label*="Vehicle type" i], input[type="file"][accept*="image"]',
-          ),
+          findElement(SELECTORS.v1.vehicleType, ["Type de véhicule", "Vehicle type"]) ||
+          findPhotoFileInput(),
         ),
       12000,
     ).then((ready) => {
@@ -1461,6 +1533,19 @@ chrome.storage.local.get(
       chrome.storage.local.remove(["pendingVehicle", "pendingStartedAt"]);
     }
 
-    if (pending) beginPendingFlow(pending);
+    if (!pending) return;
+    if (isMarketplaceCreateUrl(location.href)) {
+      // An unrelated or reloaded composer must not receive the previous vehicle.
+      const target = pending;
+      void sendRuntimeMessage<{ success: boolean }>({
+        type: "CLAIM_MARKETPLACE_FORM",
+        vehicleId: target.vehicle.id,
+        startedAt: target.startedAt,
+      }).then((claim) => {
+        if (claim?.success && activeComposer === 0) beginPendingFlow(target);
+      }).catch(() => {});
+    } else {
+      beginPendingFlow(pending);
+    }
   },
 );

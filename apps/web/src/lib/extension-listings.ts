@@ -32,10 +32,13 @@ export function marketplaceUrlFromMetadata(
   metadata?: Record<string, unknown> | null,
 ): { externalId: string; externalUrl: string } | null {
   const rawUrl = String(metadata?.externalUrl ?? "");
-  const fromUrl = canonicalMarketplaceListingFields(rawUrl);
-  if (fromUrl) return fromUrl;
   const rawId = String(metadata?.externalId ?? "").trim();
-  if (!rawId) return null;
+  if (rawUrl) {
+    const fromUrl = canonicalMarketplaceListingFields(rawUrl);
+    if (!fromUrl || (rawId && rawId !== fromUrl.externalId)) return null;
+    return fromUrl;
+  }
+  if (!/^\d+$/.test(rawId)) return null;
   return canonicalMarketplaceListingFields(facebookMarketplaceItemUrl(rawId));
 }
 

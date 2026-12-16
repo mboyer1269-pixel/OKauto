@@ -32,6 +32,10 @@ const vehicles = [
 ];
 
 describe("popup inventory", () => {
+  it("normalizes separators in both halves of a stock search", () => {
+    expect(filterVehicles([{ id: "3", stockNumber: "A-12 34" }], "a1234")).toHaveLength(1);
+    expect(filterVehicles(vehicles, "---")).toHaveLength(0);
+  });
   it("shows stock number and VIN for the dealer list", () => {
     expect(vehicleHeading(vehicles[0])).toBe("2022 Honda Accord Sport");
     expect(formatVehicleMeta(vehicles[0])).toContain("Stock U17404");

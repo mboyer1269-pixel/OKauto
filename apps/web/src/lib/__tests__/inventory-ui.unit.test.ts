@@ -25,10 +25,26 @@ const base = {
 };
 
 describe("inventory-ui", () => {
+  it("uses the server renewal decision for the dealership's configured delay", () => {
+    const vehicle = {
+      ...base,
+      listings: [
+        {
+          status: "ACTIVE",
+          listedAt: "2026-01-01T00:00:00Z",
+          health: { renewDue: false },
+        },
+      ],
+    };
+    expect(marketplaceStatus(vehicle)).toBe("active");
+    expect(matchesSavedView(vehicle, "renew")).toBe(false);
+    vehicle.listings[0].health.renewDue = true;
+    expect(marketplaceStatus(vehicle)).toBe("renew");
+  });
   it("calcule les jours en stock et la teinte", () => {
-    expect(daysInStock(new Date(Date.now() - 5 * 86_400_000).toISOString())).toBe(
-      5,
-    );
+    expect(
+      daysInStock(new Date(Date.now() - 5 * 86_400_000).toISOString()),
+    ).toBe(5);
     expect(daysTone(12)).toBe("signal");
     expect(daysTone(45)).toBe("warning");
     expect(daysTone(90)).toBe("danger");
@@ -73,9 +89,9 @@ describe("inventory-ui", () => {
   it("filtre les vues enregistrées", () => {
     expect(matchesSavedView(base, "ready")).toBe(true);
     expect(matchesSavedView({ ...base, photos: [] }, "nophoto")).toBe(true);
-    expect(matchesSavedView({ ...base, trim: null, engine: null }, "nobuild")).toBe(
-      true,
-    );
+    expect(
+      matchesSavedView({ ...base, trim: null, engine: null }, "nobuild"),
+    ).toBe(true);
     expect(SAVED_VIEWS.find((view) => view.id === "ready")?.label).toBe(
       "Sans annonce active",
     );
@@ -97,9 +113,9 @@ describe("inventory-ui", () => {
       true,
     );
     expect(isInventoryShortcutTarget(target({ tagName: "SELECT" }))).toBe(true);
-    expect(
-      isInventoryShortcutTarget(target({ isContentEditable: true })),
-    ).toBe(true);
+    expect(isInventoryShortcutTarget(target({ isContentEditable: true }))).toBe(
+      true,
+    );
     expect(
       isInventoryShortcutTarget(
         target({

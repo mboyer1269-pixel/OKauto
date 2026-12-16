@@ -1,4 +1,4 @@
-import { listingsFromAnchors } from "@okauto/shared";
+import { listingsFromAnchors } from "@okauto/shared/src/extension";
 
 function itemUrl(node: Element) {
   const raw = node.getAttribute("href") || node.getAttribute("data-href");

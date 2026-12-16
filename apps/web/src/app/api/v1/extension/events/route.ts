@@ -96,28 +96,31 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (data.eventType === "listing_removed" && data.listingId) {
-      const listing = await prisma.listing.findFirst({
-        where: {
-          id: data.listingId,
-          organizationId: auth.orgId,
-          vehicleId: data.vehicleId,
-          userId: auth.user.id,
-        },
+    if (data.eventType === "listing_removed") {
+      const id = data.listingId;
+      if (!id) return apiError(ApiErrorCode.VALIDATION_ERROR, 400);
+      const where = {
+        id,
+        organizationId: auth.orgId,
+        vehicleId: data.vehicleId,
+        userId: auth.user.id,
+        platform: "facebook_marketplace",
+      };
+      const found = await prisma.$transaction(async (tx) => {
+        // Concurrent retries must preserve the first removal date and event.
+        const changed = await tx.listing.updateMany({
+          where: { ...where, status: { not: "REMOVED" } },
+          data: { status: "REMOVED", removedAt: new Date() },
+        });
+        if (!changed.count) {
+          return Boolean(await tx.listing.findFirst({ where, select: { id: true } }));
+        }
+        await tx.listingEvent.create({
+          data: { listingId: id, eventType: data.eventType, metadata: data.metadata as never },
+        });
+        return true;
       });
-      if (!listing) return apiError(ApiErrorCode.LISTING_NOT_FOUND, 404);
-
-      await prisma.listing.update({
-        where: { id: listing.id },
-        data: { status: "REMOVED", removedAt: new Date() },
-      });
-      await prisma.listingEvent.create({
-        data: {
-          listingId: listing.id,
-          eventType: data.eventType,
-          metadata: data.metadata as never,
-        },
-      });
+      if (!found) return apiError(ApiErrorCode.LISTING_NOT_FOUND, 404);
       return jsonResponse({ success: true });
     }
 

@@ -15,6 +15,10 @@ import {
   type ListingLocale,
   type RoleType,
 } from "@okauto/shared";
+import {
+  lockVehicleRows,
+  updateVehicleInTransaction,
+} from "./vehicle-mutations";
 import { staleUnseenVehicleIds } from "@/lib/on-sale-query";
 
 export async function generateVehicleDescription(
@@ -66,7 +70,8 @@ export async function generateVehicleDescription(
       acExciseFee: Number(vehicle.organization.acExciseFee ?? 0),
     },
     {
-      freightFee: vehicle.freightFee == null ? null : Number(vehicle.freightFee),
+      freightFee:
+        vehicle.freightFee == null ? null : Number(vehicle.freightFee),
       pdiFee: vehicle.pdiFee == null ? null : Number(vehicle.pdiFee),
       adminFee: vehicle.adminFee == null ? null : Number(vehicle.adminFee),
       acExciseFee:
@@ -212,49 +217,6 @@ export async function generateVehicleDescription(
   };
 }
 
-export async function notifySoldVehicle(
-  vehicleId: string,
-  organizationId: string,
-) {
-  const vehicle = await prisma.vehicle.findFirst({
-    where: { id: vehicleId, organizationId },
-    include: {
-      listings: {
-        where: { status: "ACTIVE" },
-        include: { user: true },
-      },
-    },
-  });
-
-  if (!vehicle) return;
-
-  const userIds = new Set<string>();
-  for (const listing of vehicle.listings) {
-    userIds.add(listing.userId);
-  }
-  if (vehicle.assignedToId) {
-    userIds.add(vehicle.assignedToId);
-  }
-
-  const title = `${vehicle.year} ${vehicle.make} ${vehicle.model}`;
-  for (const userId of userIds) {
-    await prisma.notification.create({
-      data: {
-        userId,
-        type: "SOLD_ALERT",
-        title: "Véhicule vendu : retirez votre annonce",
-        message: `Le ${title} (stock ${vehicle.stockNumber ?? "s. o."}) n’est plus dans l’inventaire. Retirez l’annonce sur Facebook, puis confirmez le retrait dans Suivia.`,
-        metadata: { vehicleId: vehicle.id, stockNumber: vehicle.stockNumber },
-      },
-    });
-  }
-
-  await prisma.listing.updateMany({
-    where: { vehicleId, status: "ACTIVE" },
-    data: { status: "STALE", staleSince: new Date() },
-  });
-}
-
 export async function confirmFeedAbsenceVehicles(
   organizationId: string,
   vehicleIds: string[],
@@ -262,48 +224,39 @@ export async function confirmFeedAbsenceVehicles(
 ) {
   const staleUnseenIds =
     action === "keep" ? await staleUnseenVehicleIds(organizationId) : [];
-  const vehicles = await prisma.vehicle.findMany({
-    where: {
-      organizationId,
-      id: { in: vehicleIds },
-      status: { in: ["AVAILABLE", "PENDING"] },
-      OR: [
-        { feedAbsenceStatus: "PENDING_REVIEW" },
-        ...(staleUnseenIds.length > 0
-          ? [{ id: { in: staleUnseenIds } }]
-          : []),
-      ],
-    },
-    select: { id: true },
-  });
-  const ids = vehicles.map((vehicle) => vehicle.id);
-  if (ids.length === 0) return { updated: 0 };
-
-  if (action === "keep") {
-    await prisma.vehicle.updateMany({
-      where: { id: { in: ids } },
-      data: {
-        feedAbsenceStatus: "KEPT",
-        feedAbsenceNotedAt: new Date(),
+  return prisma.$transaction(async (tx) => {
+    await lockVehicleRows(tx, organizationId, vehicleIds);
+    const vehicles = await tx.vehicle.findMany({
+      where: {
+        organizationId,
+        id: { in: vehicleIds },
+        status: { in: ["AVAILABLE", "PENDING"] },
+        OR: [
+          { feedAbsenceStatus: "PENDING_REVIEW" },
+          ...(staleUnseenIds.length > 0
+            ? [{ id: { in: staleUnseenIds } }]
+            : []),
+        ],
       },
+      select: { id: true },
+      orderBy: { id: "asc" },
     });
-    return { updated: ids.length };
-  }
-
-  const soldAt = new Date();
-  await prisma.vehicle.updateMany({
-    where: { id: { in: ids } },
-    data: {
-      status: "SOLD",
-      soldAt,
-      feedAbsenceStatus: "IN_FEED",
-      missingSyncCount: 0,
-    },
+    for (const vehicle of vehicles) {
+      await updateVehicleInTransaction(
+        tx,
+        organizationId,
+        vehicle.id,
+        action === "keep"
+          ? { feedAbsenceStatus: "KEPT", feedAbsenceNotedAt: new Date() }
+          : {
+              status: "SOLD",
+              feedAbsenceStatus: "IN_FEED",
+              missingSyncCount: 0,
+            },
+      );
+    }
+    return { updated: vehicles.length };
   });
-  for (const id of ids) {
-    await notifySoldVehicle(id, organizationId);
-  }
-  return { updated: ids.length };
 }
 
 export async function getDashboardStats(
@@ -371,7 +324,9 @@ export async function getDashboardStats(
         status: { in: ["AVAILABLE", "PENDING"] },
         OR: [
           { feedAbsenceStatus: "PENDING_REVIEW" },
-          ...(staleUnseenIds.length > 0 ? [{ id: { in: staleUnseenIds } }] : []),
+          ...(staleUnseenIds.length > 0
+            ? [{ id: { in: staleUnseenIds } }]
+            : []),
         ],
       },
     }),
