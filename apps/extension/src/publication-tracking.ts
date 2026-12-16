@@ -5,7 +5,7 @@ import { extractFacebookMarketplaceItemId, facebookMarketplaceItemUrl } from "@o
 export const PUBLISH_CLICK_WINDOW_MS = 10 * 60 * 1000;
 
 export function isMarketplacePublishButtonLabel(value: string): boolean {
-  return /^(?:publier|publish)(?:\s+(?:l[’']annonce|cette annonce|une annonce|listing|your listing|now|maintenant))?$/i.test(
+  return /^(?:publier|publish)(?:\s+(?:l['’]annonce|cette annonce|une annonce|listing|your listing|now|maintenant))?$/i.test(
     value.trim().replace(/\s+/g, " "),
   );
 }
@@ -114,14 +114,18 @@ function containsIdentityMarker(text: string, vehicle: PublicationVehicleIdentit
   }
 
   const advertisedStocks = [...text.matchAll(
-    /(?:\bstock\s*[:#·•-]?\s*|[·•]\s*)([A-Z0-9][A-Z0-9-]{2,19})(?![A-Z0-9-])/gi,
+    /\bstock\b\s*[:#·•-]?\s*([A-Z0-9][A-Z0-9-]{2,19})(?![A-Z0-9-])/gi,
   )].map((match) => match[1].toUpperCase());
+  for (const match of text.matchAll(/[·•]\s*([A-Z0-9][A-Z0-9-]{2,19})(?![A-Z0-9-])/gi)) {
+    // Title suffixes inserted by Suivia can be followed by a status or a price.
+    if (match[1].toUpperCase() === stock) advertisedStocks.push(stock);
+  }
   if (stock && advertisedStocks.length > 0 && advertisedStocks.some((found) => found !== stock)) {
     return false;
   }
 
   const vinMatches = Boolean(
-    vin && vin.length === 17 &&
+    vin && /^[A-HJ-NPR-Z0-9]{17}$/.test(vin) &&
       new RegExp('(?:^|[^A-Z0-9])' + vin + '(?![A-Z0-9])', 'i').test(text),
   );
   const stockMatches = Boolean(
@@ -158,6 +162,23 @@ export function findPublishedListingForVehicle<T extends PublicationVehicleIdent
   return { externalId, externalUrl };
 }
 
+
+// A matching stock number alone can also identify an older listing. Only
+// automate when the seller's card explicitly dates publication to this click.
+export function isFreshSellerPublication(
+  text: string,
+  clickedAt: number | undefined,
+  now = Date.now(),
+): boolean {
+  if (!clickedAt || now < clickedAt || now - clickedAt > PUBLISH_CLICK_WINDOW_MS) return false;
+  const normalized = text.replace(/\s+/g, " ").replace(/’/g, "'").toLowerCase()
+    .replace(/marquer comme vendue?|mark as sold/g, "");
+  if (/\b(?:sold|vendue?|draft|brouillon|expired|expirée?|renewed|renouvelée?)(?!\p{L})/iu.test(normalized)) return false;
+  const label = /(?:publi[ée]e?|mis[e]? en vente|listed|posted|published)\s*(?:[·:•-]\s*)?(?:il y a\s+)?(à l'instant|maintenant|just now|quelques secondes|a few seconds ago|(\d{1,2})\s*(secondes?|seconds?|s|min(?:ute)?s?)(?:\s+ago)?)\b/i.exec(normalized);
+  if (!label) return false;
+  const ageSeconds = Number(label[2] ?? 0) * (/^min/i.test(label[3] ?? "") ? 60 : 1);
+  return ageSeconds <= (now - clickedAt) / 1000 + 15;
+}
 
 /** Fail closed if a banner is stale or Facebook now shows conflicting matches. */
 export function canConfirmPublicationCandidate<T extends PublicationVehicleIdentity>(
@@ -221,7 +242,7 @@ export function isMarketplaceSellingUrl(value: string): boolean {
     const url = new URL(value);
     return (
       /(^|\.)facebook\.com$/i.test(url.hostname) &&
-      (/\/marketplace\/you\/selling/i.test(url.pathname) ||
+      (/^\/marketplace\/you\/selling(?:\/|$)/i.test(url.pathname) ||
         /\/marketplace\/you\/?$/i.test(url.pathname))
     );
   } catch {

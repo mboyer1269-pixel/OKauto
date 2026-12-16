@@ -120,6 +120,7 @@ export async function GET(
           vehicle.includeCarfaxSourceUrl,
         ),
         photos: vehicle.photos.map((photo) => photo.url),
+        photoIds: vehicle.photos.map((photo) => photo.id),
         hasActiveListing: vehicle.listings.length > 0,
       },
     });

@@ -11,12 +11,22 @@ import {
   MARKETPLACE_SELLING_URL,
   PENDING_PUBLICATION_KEY,
   PENDING_RELIER_KEY,
+  isMarketplaceCreateUrl,
+  hasMatchingPublicationSessionIntent,
+  recoverPendingPublicationClick,
   shouldBulkRelierOnTabUrl,
 } from "../publication-tracking";
 
 import { apiFetch, apiOrigin, getSettings, type Settings } from "../suivia-api";
 
 const COMPOSER_KEY = "marketplaceComposer";
+const PUBLICATION_TAB = "suiviaPublicationTab";
+
+async function notifyListingSaved() {
+  const tabs = await chrome.tabs.query({ url: ["https://suivia.ca/*", "https://*.suivia.ca/*", "http://localhost:3000/*"] });
+  await Promise.allSettled(tabs.filter(t => t.id != null).map(t =>
+    chrome.tabs.sendMessage(t.id!, { type: "SUIVIA_LISTINGS_CHANGED" })));
+}
 
 function withStoredSettings(run: (settings: Settings) => Promise<void>, sendResponse: SendResponse) {
   void getSettings().then(async (settings) => {
@@ -51,6 +61,14 @@ function handleRuntimeMessage(
     return false;
   }
 
+  if (message.type === "REGISTER_PUBLICATION_TAB") {
+    if (sender.tab?.id == null || !isMarketplaceCreateUrl(sender.url ?? "")) return false;
+    void chrome.storage.session.set({ [PUBLICATION_TAB]: {
+      tabId: sender.tab.id, startedAt: message.startedAt, vehicleId: message.vehicleId,
+    } }).then(() => sendResponse({ success: true })).catch(() => sendResponse({ success: false }));
+    return true;
+  }
+
   if (message.type === "LISTING_CONFIRMED") {
     const url = String(message.externalUrl ?? "");
     if (!isMarketplaceItemUrl(url)) {
@@ -64,6 +82,19 @@ function handleRuntimeMessage(
 
     withStoredSettings(async (settings) => {
       try {
+        if (message.automatic) {
+          const binding = (await chrome.storage.session.get(PUBLICATION_TAB))[PUBLICATION_TAB];
+          const pending = (await chrome.storage.local.get(PENDING_PUBLICATION_KEY))[PENDING_PUBLICATION_KEY];
+          const intent = typeof message.intent === "string" ? message.intent : null;
+          const current = pending && recoverPendingPublicationClick(pending, intent);
+          if (!binding || sender.tab?.id !== binding.tabId || !current ||
+              current.vehicle.id !== message.vehicleId || binding.vehicleId !== message.vehicleId ||
+              current.startedAt !== binding.startedAt || current.startedAt !== message.startedAt ||
+              !hasMatchingPublicationSessionIntent(current, intent)) {
+            sendResponse({ success: false, error: "La préparation a changé. Vérifiez l’annonce dans Suivia." });
+            return;
+          }
+        }
         const response = await apiFetch("/api/v1/extension/events", settings, {
           method: "POST",
           body: JSON.stringify({
@@ -72,7 +103,7 @@ function handleRuntimeMessage(
             metadata: {
               externalUrl: url,
               externalId: message.externalId ?? undefined,
-              source: "extension",
+              source: message.automatic ? "extension_auto" : "extension",
             },
           }),
         });
@@ -87,10 +118,12 @@ function handleRuntimeMessage(
         }
 
         const stored = await chrome.storage.local.get(PENDING_PUBLICATION_KEY);
-        if (stored[PENDING_PUBLICATION_KEY]?.vehicle?.id === message.vehicleId) {
+        if (stored[PENDING_PUBLICATION_KEY]?.vehicle?.id === message.vehicleId &&
+            (message.startedAt == null || message.startedAt === stored[PENDING_PUBLICATION_KEY].startedAt)) {
           await chrome.storage.local.remove([PENDING_PUBLICATION_KEY, "pendingVehicle", "pendingStartedAt"]);
         }
         sendResponse({ success: true, ...data });
+        void notifyListingSaved().catch(() => {});
       } catch {
         sendResponse({
           success: false,
@@ -155,8 +188,10 @@ function handleRuntimeMessage(
       try {
         const vehicleId = encodeURIComponent(String(message.vehicleId ?? ""));
         const index = Number.isInteger(message.index) ? message.index : 0;
+        const photo = typeof message.photoId === "string" && message.photoId
+          ? `&photoId=${encodeURIComponent(message.photoId)}` : "";
         const response = await apiFetch(
-          `/api/v1/extension/photos/${vehicleId}?index=${index}`,
+          `/api/v1/extension/photos/${vehicleId}?index=${index}${photo}`,
           settings,
         );
         if (!response.ok) {
@@ -168,6 +203,7 @@ function handleRuntimeMessage(
               data,
               "Photo inaccessible. Actualisez la fiche, puis réessayez.",
             ),
+            retryable: response.status >= 500 || response.status === 408,
             code: (data as { code?: string }).code,
           });
           return;
@@ -189,6 +225,7 @@ function handleRuntimeMessage(
       } catch {
         sendResponse({
           success: false,
+          retryable: true,
           error: "La photo n’a pas pu être préparée.",
         });
       }
@@ -318,7 +355,7 @@ function isAllowedSenderOrigin(origin: string | undefined, type: unknown): boole
   return origin === "https://www.facebook.com" && (
     type === "LISTING_CONFIRMED" || type === "GET_VEHICLE_PHOTO" ||
     type === "LINK_LISTINGS" || type === "REPORT_EXTENSION_EVENT" ||
-    type === "CLAIM_MARKETPLACE_FORM"
+    type === "CLAIM_MARKETPLACE_FORM" || type === "REGISTER_PUBLICATION_TAB"
   );
 }
 

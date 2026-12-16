@@ -25,6 +25,7 @@ interface MarketplaceVehicle {
   engine?: string | null;
   features?: string[];
   photos?: string[];
+  photoIds?: string[];
 }
 
 const APP_MESSAGE_SOURCE = "okauto-web";
@@ -102,6 +103,12 @@ window.addEventListener("message", (event) => {
       });
     },
   );
+});
+
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (sender.id === chrome.runtime.id && message?.type === "SUIVIA_LISTINGS_CHANGED") {
+    announce("OKAUTO_LISTINGS_CHANGED");
+  }
 });
 
 announce("OKAUTO_EXTENSION_READY");

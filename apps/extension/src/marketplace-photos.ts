@@ -116,6 +116,7 @@ export function waitForPredicate(
       childList: true,
       subtree: true,
       attributes: true,
+      characterData: true,
     });
   });
 }
@@ -161,17 +162,26 @@ export function countPhotoThumbnails(root: ParentNode = document): number {
   }).length;
 }
 
+export function parsePhotoCounter(text: string) {
+  const match = /\bphotos?\s*[·:•-]?\s*(\d{1,3})\s*\/\s*(\d{1,3})\b/i.exec(text);
+  if (!match) return null;
+  const used = Number(match[1]);
+  const limit = Number(match[2]);
+  return used <= limit && limit > 0 && limit <= 100 ? { used, limit } : null;
+}
+
+export function readPhotoCounter() {
+  return parsePhotoCounter(document.body.innerText);
+}
+
 export async function waitForPhotoThumbnails(
   minCount: number,
   timeoutMs = 8000,
+  useCounter = false,
 ): Promise<number> {
-  let latest = countPhotoThumbnails();
-  if (latest >= minCount) return latest;
-  await waitForPredicate(() => {
-    latest = countPhotoThumbnails();
-    return latest >= minCount;
-  }, timeoutMs);
-  return latest;
+  const count = () => useCounter ? readPhotoCounter()?.used ?? 0 : countPhotoThumbnails();
+  await waitForPredicate(() => count() >= minCount, timeoutMs);
+  return count();
 }
 
 export function photoResponseToFile(

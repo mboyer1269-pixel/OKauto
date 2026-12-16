@@ -522,6 +522,20 @@ describe("API route handlers", () => {
     });
     expect(createdCount).toBe(1);
 
+    const autoConflict = await extensionEventHandler(
+      makeRequest("http://localhost/api/v1/extension/events", {
+        method: "POST",
+        headers: { "X-API-Key": extensionApiKey },
+        body: JSON.stringify({
+          eventType: "listing_created",
+          vehicleId: extensionVehicleId,
+          metadata: { source: "extension_auto", externalUrl: "https://www.facebook.com/marketplace/item/123456780/" },
+        }),
+      }) as never,
+    );
+    expect(autoConflict.status).toBe(409);
+    expect((await prisma.listing.findUniqueOrThrow({ where: { id: listing!.id } })).externalId).toBe(listing!.externalId);
+
     const movedResponse = await extensionEventHandler(
       makeRequest("http://localhost/api/v1/extension/events", {
         method: "POST",

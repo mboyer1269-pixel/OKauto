@@ -71,7 +71,7 @@ interface Vehicle {
   includeCarfaxSourceUrl?: boolean;
   features: string[];
   updatedAt: string;
-  photos: Array<{ url: string; isPrimary: boolean }>;
+  photos: Array<{ id?: string; url: string; isPrimary: boolean }>;
   listings: Array<{ id: string; status: string }>;
   marketplaceDrafts?: Array<{
     id?: string;
@@ -506,6 +506,9 @@ function ListingsContent() {
       if (event.data.type === "OKAUTO_EXTENSION_READY") {
         setExtensionConnected(true);
       }
+      if (event.data.type === "OKAUTO_LISTINGS_CHANGED") {
+        void refreshListings(true);
+      }
       if (event.data.type === "OKAUTO_EXTENSION_RESULT") {
         setLaunchingMarketplace(false);
         if (event.data.success) {
@@ -829,7 +832,7 @@ function ListingsContent() {
       }
 
       setMessage(
-        `${selected.photos.length} photo${selected.photos.length > 1 ? "s téléchargées" : " téléchargée"}. Ajoutez-la dans Marketplace.`,
+        `${selected.photos.length} photo${selected.photos.length > 1 ? "s téléchargées" : " téléchargée"}. Vérifiez les fichiers avant de les ajouter dans Marketplace.`,
       );
     } catch (downloadError) {
       setError(
@@ -980,6 +983,7 @@ function ListingsContent() {
           description: descriptionForCopyOrSave(listingPackage.description),
           title: listingPackage.title,
           photos: selected.photos.map((photo) => photo.url),
+          photoIds: selected.photos.map((photo) => photo.id),
         },
       },
       window.location.origin,
@@ -993,7 +997,7 @@ function ListingsContent() {
     const packageText = `${listingPackage.title}\n\n${formatCurrency(selected.price)}\n\n${descriptionForCopyOrSave(listingPackage.description)}`;
     setError("");
     setMessage(
-      "Marketplace s’ouvre. La photo est en téléchargement et le contenu est copié.",
+      "Marketplace s’ouvre. Téléchargement des photos et copie du contenu en cours.",
     );
     try {
       copyWithLegacyClipboard(packageText);
@@ -1664,7 +1668,7 @@ function ListingsContent() {
                 />
                 <CheckItem
                   ok={selected.photos.length > 0}
-                  label={`${Math.min(selected.photos.length, 20)} photo${Math.min(selected.photos.length, 20) > 1 ? "s" : ""} prête${Math.min(selected.photos.length, 20) > 1 ? "s" : ""}`}
+                  label={`${selected.photos.length} photo${selected.photos.length > 1 ? "s" : ""} dans la fiche`}
                 />
               </div>
 
@@ -1684,8 +1688,8 @@ function ListingsContent() {
                     </h3>
                     <p className="mt-1 max-w-xl text-sm leading-6 text-muted-foreground">
                       {extensionConnected
-                        ? "Suivia Auto ouvre Marketplace, remplit les champs et ajoute automatiquement jusqu’à 20 photos. Il ne vous reste qu’à vérifier et publier."
-                        : "Suivia Auto copie le texte, télécharge la photo et ouvre Marketplace. Ajoutez la photo, collez le contenu, puis publiez."}
+                        ? "Suivia prépare les photos dans l’ordre de la fiche, selon la capacité du formulaire. Vérifiez le compteur et les aperçus dans Facebook avant de publier."
+                        : "Suivia copie le texte, télécharge les photos et ouvre Marketplace. Ajoutez les photos, collez le contenu et vérifiez les aperçus avant de publier."}
                     </p>
                   </div>
                   <a
@@ -1931,10 +1935,10 @@ function ListingsContent() {
                         {formatNumber(selected.mileage)} km
                       </p>
                       <p>
-                        <strong>Photo :</strong>{" "}
+                        <strong>Photos</strong>{" "}
                         {extensionConnected
-                          ? "ajoutée automatiquement si Facebook l’accepte"
-                          : "téléchargée automatiquement"}
+                          ? "à vérifier dans Facebook"
+                          : "téléchargées automatiquement"}
                       </p>
                     </div>
                   </div>
@@ -1966,7 +1970,7 @@ function ListingsContent() {
                   <Download size={15} className="mr-2" />
                   {downloadingPhotos
                     ? "Téléchargement…"
-                    : "Télécharger la photo"}
+                    : selected.photos.length === 1 ? "Télécharger la photo" : `Télécharger les ${selected.photos.length} photos`}
                 </button>
                 {selected.sourceUrl && (
                   <a
@@ -1984,10 +1988,10 @@ function ListingsContent() {
               <div className="rounded-xl border-2 border-border bg-muted p-4 sm:p-5">
                 <h3 className="font-bold text-foreground">Suivi automatique</h3>
                 <p className="mt-1 text-sm leading-6 text-muted-foreground">
-                  Avec l’extension, Suivia Auto détecte l’URL finale après votre
-                  clic sur Publier et classe automatiquement le véhicule dans «
-                  Publiées ». Pour rattacher une annonce déjà en ligne, collez
-                  son URL exacte ci-dessous.
+                  Après votre clic sur Publier, gardez l’onglet Facebook ouvert.
+                  Suivia relie automatiquement une annonce récente et unique
+                  reconnue par son stock ou son NIV. En cas de doute, vérifiez
+                  la suggestion dans Facebook ou collez le lien ci-dessous.
                 </p>
                 <label className="mt-4 block">
                   <span className="mb-1.5 block text-sm font-semibold">

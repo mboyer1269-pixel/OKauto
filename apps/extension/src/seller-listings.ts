@@ -27,13 +27,14 @@ function visibleCardText(root: Element, title: string) {
   return card.innerText;
 }
 
-export function sellerListings() {
+export function sellerListings(directOnly = false) {
   const root = document.querySelector('[role="main"],main') ?? document.body;
   const hints: Array<{ href: string; title: string; text: string }> = [];
   for (const node of Array.from(root.querySelectorAll("[href],[data-href],[data-listing-id]"))) {
     let href: string | undefined;
     try { href = itemUrl(node); } catch { continue; }
     if (!href || node.closest("#okauto-assist-banner,nav,aside")) continue;
+    if (directOnly && !node.getClientRects().length) continue;
     let card = node;
     for (let i = 0; i < 6 && card.parentElement && card.parentElement !== root; i++) {
       const content = card.textContent || "";
@@ -44,10 +45,21 @@ export function sellerListings() {
       if (parent.querySelector("h1,h2") || parent.querySelectorAll('[role="article"],[role="listitem"]').length > 1) break;
       card = parent;
     }
+    if (directOnly) {
+      const ids = new Set<string>();
+      for (const link of [card, ...Array.from(card.querySelectorAll("[href],[data-href],[data-listing-id]"))]) {
+        try {
+          const id = itemUrl(link)?.match(/\/marketplace\/item\/(\d+)/)?.[1];
+          if (id) ids.add(id);
+        } catch { /* ignore invalid links */ }
+      }
+      if (ids.size !== 1) continue;
+    }
     const text = (card as HTMLElement).innerText || card.textContent || "";
     const title = text.split("\n").find(line => /^(?:19|20)\d{2}\s/.test(line.trim())) || node.getAttribute("aria-label") || text;
     hints.push({ href, title, text });
   }
+  if (directOnly) return listingsFromAnchors(hints);
   // Some seller cards open a dialog and have no href. Resolve only records
   // whose Marketplace title is also rendered on this seller page.
   const visible = (root as HTMLElement).innerText?.split("\n").map(line => line.trim()) ?? [];

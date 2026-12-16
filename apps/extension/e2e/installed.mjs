@@ -22,6 +22,7 @@ try {
   page.on("pageerror", error => errors.push(error.message));
   const vehicle = { id: "test-one", year: 2025, make: "Test", model: "Auto", mileage: 1000, price: 10000 };
   const composerUrl = "https://www.facebook.com/marketplace/create/vehicle";
+  const saved = [];
   await context.route(/^https?:/, async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -37,8 +38,17 @@ try {
         pagination: { total: 2, totalPages: 2 },
       } });
     }
+    if (url.href === "https://suivia.ca/api/v1/extension/events") {
+      const event = req.postDataJSON();
+      if (event.eventType === "listing_created") saved.push(event);
+      return route.fulfill({ json: { success: true } });
+    }
+    if (url.href === "https://www.facebook.com/marketplace/you/selling") return route.fulfill({
+      contentType: "text/html", body: '<main><article role="article"><span>2025 Test Auto · QA-999</span><p>Listed just now</p><a href="/marketplace/edit?listing_id=987654">Edit</a></article></main>',
+    });
     if (url.href === composerUrl) return route.fulfill({
-      contentType: "text/html", body: '<main><input type="file" accept="image/*" multiple></main>',
+      contentType: "text/html", body: `<main><input type="file" accept="image/*" multiple>
+        <button onclick="location.href='/marketplace/you/selling'">Publier</button></main>`,
     });
     if (url.href === "https://suivia.ca/dashboard/listings") return route.fulfill({
       contentType: "text/html", body: "<main>Suivia test</main>",
@@ -82,6 +92,29 @@ try {
   await composer.reload({ waitUntil: "networkidle" });
   await expect(composer.locator("#okauto-assist-banner")).toHaveCount(0);
   console.log("PASS installed bridge: automatic start, independent tab and reload isolation");
+  const next = context.waitForEvent("page");
+  await web.evaluate((vehicle) => {
+    window.addEventListener("message", event => {
+      if (event.data?.type === "OKAUTO_LISTINGS_CHANGED") window.listingsChanged = true;
+    });
+    window.postMessage({
+      source: "okauto-web", type: "OKAUTO_START_MARKETPLACE",
+      vehicle: { ...vehicle, id: "test-two", stockNumber: "QA-999" }, nonce: "test2",
+    }, location.origin);
+  }, vehicle);
+  const posting = await next;
+  await posting.waitForURL(composerUrl);
+  await expect(posting.locator("#okauto-assist-banner")).toBeVisible();
+  await posting.getByRole("button", { name: "Publier", exact: true }).click();
+  await posting.waitForURL("https://www.facebook.com/marketplace/you/selling");
+  await expect.poll(() => saved.length, { timeout: 8000 }).toBe(1);
+  expect(saved[0]).toMatchObject({ vehicleId: "test-two", metadata: {
+    source: "extension_auto", externalId: "987654", externalUrl: "https://www.facebook.com/marketplace/item/987654/",
+  } });
+  await expect.poll(() => web.evaluate(() => window.listingsChanged)).toBe(true);
+  await posting.reload({ waitUntil: "networkidle" });
+  expect(saved).toHaveLength(1);
+  console.log("PASS installed publication: trusted click, seller redirect, automatic link and Suivia refresh");
   await page.locator("#forget-local-key").click();
   await expect(page.locator("#api-key")).toHaveValue("");
   await expect(page.locator(".vehicle-card")).toHaveCount(0);
