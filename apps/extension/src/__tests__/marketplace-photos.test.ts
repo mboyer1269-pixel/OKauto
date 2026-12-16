@@ -3,9 +3,17 @@ import {
   PHOTO_PROMPT_LABELS,
   elementLooksLikePhotoPrompt,
   scorePhotoInput,
+  parsePhotoCounter,
 } from "../marketplace-photos";
 
 describe("marketplace photo selectors", () => {
+  it("reads the photo capacity without using video, stock or price numbers", () => {
+    expect(parsePhotoCounter("Photos · 0 / 20")).toEqual({ used: 0, limit: 20 });
+    expect(parsePhotoCounter("Photos\n17/25")).toEqual({ used: 17, limit: 25 });
+    expect(parsePhotoCounter("Vidéos 0/1 · Stock 27/29")).toBeNull();
+    expect(parsePhotoCounter("Photos 22/20")).toBeNull();
+  });
+
   it("scores the hidden Marketplace image input without CSS classes", () => {
     const input = {
       accept: "image/*,heif,heic,video/*",

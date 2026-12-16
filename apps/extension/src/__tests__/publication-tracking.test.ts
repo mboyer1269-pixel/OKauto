@@ -5,6 +5,7 @@ import {
   PENDING_PUBLICATION_TTL_MS,
   PUBLISH_CLICK_WINDOW_MS,
   findPublishedListingForVehicle,
+  isFreshSellerPublication,
   canConfirmPublicationCandidate,
   recoverPendingPublicationClick,
   hasMatchingPublicationSessionIntent,
@@ -163,18 +164,20 @@ describe('tab-scoped publication intent', () => {
   });
 });
 
-describe("manual confirmation before association", () => {
-  it("never sends LISTING_CONFIRMED directly from the seller-page watcher", () => {
-    const content = readFileSync(
-      resolve(__dirname, "../content/marketplace.ts"),
-      "utf8",
-    );
-    const watcher = content.split("function watchForPublishedListing(")[1]?.split("async function prepareMarketplaceForm(")[0] ?? "";
-    expect(watcher).toContain("promptPublishedListingConfirmation(current.vehicle, match.externalUrl)");
-    expect(watcher).not.toContain("confirmPublishedListing(current.vehicle, match.externalUrl)");
+describe("automatic association and manual fallback", () => {
+  it("only trusts an explicit recent publication time consistent with the click", () => {
+    const at = 100_000;
+    for (const text of ["Publié à l’instant · Marquer comme vendu", "Listed just now · Mark as sold", "Publiée il y a quelques secondes", "Listed 3 seconds ago"]) {
+      expect(isFreshSellerPublication(text, at, at + 5_000)).toBe(true);
+    }
+    expect(isFreshSellerPublication("Publié il y a 2 min", at, at + 125_000)).toBe(true);
+    for (const text of ["Active", "Publié hier", "Listed 2 minutes ago", "Brouillon · Publié à l'instant", "Sold · Listed just now", "Renouvelé · Publié à l'instant"]) {
+      expect(isFreshSellerPublication(text, at, at + 5_000)).toBe(false);
+    }
+    expect(isFreshSellerPublication("Listed just now", at, at + PUBLISH_CLICK_WINDOW_MS + 1)).toBe(false);
   });
 
-  it("requires an explicit confirmation button to submit the matched URL", () => {
+  it("waits for an explicit confirmation when publication time or ownership is uncertain", () => {
     const content = readFileSync(
       resolve(__dirname, "../content/marketplace.ts"),
       "utf8",

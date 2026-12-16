@@ -118,6 +118,42 @@ describe("runSyncSource", () => {
     expect(Number((await findVehicle()).price)).toBe(49995);
   });
 
+  it("refreshes a truck from 6 to 17 to 22 photos and ignores a broken gallery", async () => {
+    await prisma.syncSource.update({ where: { id: sourceId }, data: {
+      adapter: "d2c", url: "https://mock.test/inventory.html",
+    } });
+    const url = "https://mock.test/neufs/Truck-id123.html";
+    const filter = Buffer.from(JSON.stringify({ url: "/inventory-q0.html", basic: { fltPageId: [0, 36] } })).toString("base64");
+    let count = 6;
+    const gallery = () => Array.from({ length: count }, (_, i) =>
+      `https://imagescdn.d2cmedia.ca/cbabc/1964/123/${i + 1}/Truck.jpg`);
+    vi.stubGlobal("fetch", vi.fn(async (request: string) => {
+      if (request === url) {
+        const images = gallery().map(src => `<a rel="slider-lightbox[1]" href="${src}"></a>`).join("");
+        return new Response(`<meta property="og:url" content="${url}">
+          <script>{"vehicleIdentificationNumber":"${testVin}"}</script>
+          <!-- OPEN PICTUREVIEWER --><img alt="photo 1 de ${count || 22}">${images}<!-- CLOSE PICTUREVIEWER -->`);
+      }
+      if (request.includes("filterid=")) return new Response("<ul></ul>");
+      return new Response(`<input id="filterid" value="${filter}">
+        <li class="carBoxWrapper" data-carid="123">
+          <input name="vehicledata" data-vin="${testVin}" data-carid="123">
+          <script type="application/ld+json">{"@type":"Vehicle","vehicleIdentificationNumber":"${testVin}","offers":{"url":"${url}"},"image":["https://mock.test/a.jpg","https://mock.test/b.jpg"]}</script>
+        </li>`);
+    }));
+    let expected: string[] = [];
+    for (count of [6, 17, 22, 0]) {
+      if (count) expected = gallery();
+      expect((await runSyncSource(sourceId)).errors).toBe(0);
+      const photos = await prisma.vehiclePhoto.findMany({
+        where: { vehicle: { vin: testVin, organizationId: orgId } },
+        orderBy: { sortOrder: "asc" },
+      });
+      expect(photos.map(p => p.url)).toEqual(expected);
+      expect(photos.filter(p => p.isPrimary)).toHaveLength(1);
+    }
+  });
+
   it("does not let an empty feed overwrite a vPIC field", async () => {
     await runSyncSource(sourceId);
     await prisma.vehicle.updateMany({

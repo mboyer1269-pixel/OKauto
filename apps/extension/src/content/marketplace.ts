@@ -17,6 +17,7 @@ import {
   countPhotoThumbnails,
   findPhotoFileInput,
   photoResponseToFile,
+  readPhotoCounter,
   waitForPhotoFileInput,
   waitForPhotoThumbnails,
   waitForPredicate,
@@ -30,6 +31,8 @@ import {
   isMarketplacePublishButtonLabel,
   isPendingPublicationFresh,
   findPublishedListingForVehicle,
+  isFreshSellerPublication,
+  MARKETPLACE_SELLING_URL,
   canConfirmPublicationCandidate,
   hasMatchingPublicationSessionIntent,
   recoverPendingPublicationClick,
@@ -78,6 +81,7 @@ export interface VehiclePayload {
   sourceUrl?: string | null;
   includeCarfaxSourceUrl?: boolean;
   photos?: string[];
+  photoIds?: string[];
 }
 
 /**
@@ -279,6 +283,7 @@ function sendRuntimeMessage<T>(message: Record<string, unknown>): Promise<T> {
 }
 
 interface PhotoResponse {
+  retryable?: boolean;
   success: boolean;
   error?: string;
   base64?: string;
@@ -287,48 +292,84 @@ interface PhotoResponse {
 }
 
 async function attachVehiclePhotos(vehicle: VehiclePayload, report: FillReport, composer: number) {
-  const requested = Math.min(vehicle.photos?.length ?? 0, 20);
+  const available = vehicle.photos?.length ?? 0;
   let input = await waitForPhotoFileInput(8000);
-  if (!(input instanceof HTMLInputElement)) {
-    return {
-      attached: 0,
-      requested,
-      inputFound: false,
-      step: "find_photo_input",
-    };
+  if (!input) {
+    return { attached: 0, requested: available, inputFound: false, step: "find_photo_input" };
   }
 
-  const responses: PhotoResponse[] = Array.from({ length: requested });
-  let nextPhoto = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(3, requested) }, async () => {
-      while (nextPhoto < requested) {
-        const index = nextPhoto;
-        nextPhoto += 1;
-        responses[index] = await sendRuntimeMessage<PhotoResponse>({
-          type: "GET_VEHICLE_PHOTO",
-          vehicleId: vehicle.id,
-          index,
-        }).catch(() => ({ success: false, error: "Connexion à l'extension interrompue. Rechargez Facebook, puis réessayez." }));
+  const counter = readPhotoCounter();
+  const capacity = counter ? counter.limit - counter.used : 20;
+  const requested = Math.min(available, capacity);
+  if (counter?.used) {
+    return { attached: 0, requested, inputFound: true, step: "existing_photos",
+      error: "Des photos sont déjà présentes. Vérifiez le véhicule et ouvrez un formulaire vide pour éviter de mélanger les annonces." };
+  }
+  if (available > requested) {
+    report.issues.push({
+      field: "photos", step: "photo_capacity", reason: "partial",
+      message: counter
+        ? `Le formulaire accepte ${capacity} photos sur les ${available} disponibles. La galerie complète reste dans Suivia.`
+        : `Compteur Facebook non détecté. Suivia prépare les ${requested} premières photos sur ${available}. Vérifiez les places disponibles.`,
+    });
+  }
+
+  const files: File[] = [];
+  const missing: number[] = [];
+  let firstError: string | undefined;
+  // Keep vehicle order even if downloads finish out of order. Only retry a
+  // failed download, never a batch that the form may already have accepted.
+  const fetchOne = async (index: number) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (composer !== activeComposer || !isMarketplaceCreateUrl(location.href)) {
+        throw new Error("Le formulaire a changé.");
       }
-    }),
-  );
-  const files = responses
-    .map((response, index) =>
-      photoResponseToFile(
-        response,
-        `${vehicle.stockNumber ?? vehicle.id}-photo-${index + 1}.jpg`,
-      ),
-    )
-    .filter((file): file is File => file != null);
-  if (files.length === 0) {
-    return {
-      attached: 0,
-      requested,
-      inputFound: true,
-      step: "fetch_photos",
-      error: responses.find((response) => response?.error)?.error,
-    };
+      const response = await sendRuntimeMessage<PhotoResponse>({
+        type: "GET_VEHICLE_PHOTO",
+        vehicleId: vehicle.id,
+        photoId: vehicle.photoIds?.[index],
+        index,
+      }).catch((): PhotoResponse => ({ success: false, retryable: true, error: "Connexion à l’extension interrompue." }));
+      if (response?.success && response.base64) {
+        try {
+          const file = photoResponseToFile(response, `${vehicle.stockNumber ?? vehicle.id}-photo-${index + 1}.jpg`);
+          if (file?.size) return file;
+        } catch { /* A malformed image should not discard the rest of the gallery. */ }
+      }
+      if (!response?.retryable || attempt === 1) {
+        firstError ??= response?.error;
+        return null;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return null;
+  };
+
+  let offset = 0;
+  while (offset < available && files.length < requested) {
+    // If a photo is unavailable, try later photos to fill the remaining slots.
+    const count = Math.min(available - offset, requested - files.length);
+    const batch: Array<File | null> = Array(count).fill(null);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(count, 3) }, async () => {
+      while (next < count) {
+        const i = next++;
+        batch[i] = await fetchOne(offset + i);
+      }
+    }));
+    batch.forEach((file, i) => {
+      if (file) files.push(file);
+      else missing.push(offset + i + 1);
+    });
+    offset += count;
+    if (!files.length) break;
+  }
+  if (!files.length) {
+    return { attached: 0, requested, inputFound: true, step: "fetch_photos", error: firstError };
+  }
+  if (missing.length) {
+    report.issues.push({ field: "photos", step: "fetch_photos", reason: "partial",
+      message: `Photos indisponibles dans la fiche : ${missing.join(", ")}. Actualisez Suivia et vérifiez les aperçus.` });
   }
 
   // Downloading the gallery can take long enough for React to replace the input.
@@ -353,7 +394,7 @@ async function attachVehiclePhotos(vehicle: VehiclePayload, report: FillReport, 
     const separate = mediaInputs.find(el => el !== input && accepts(el) && !/image|jpg|png/i.test(el.accept));
     if (separate && assignFilesToInput(separate, [file])) {
       report.filled.push("vidéo publicitaire transmise à Facebook (vérifiez son aperçu)");
-    } else if (input?.multiple && accepts(input)) {
+    } else if (input?.multiple && accepts(input) && files.length < capacity) {
       uploads = [...files, file];
     } else {
       const link = document.createElement("a");
@@ -367,7 +408,7 @@ async function attachVehiclePhotos(vehicle: VehiclePayload, report: FillReport, 
       const clear = () => { URL.revokeObjectURL(link.href); link.remove(); };
       window.addEventListener("pagehide", clear, { once: true });
       window.setTimeout(clear, 300000);
-      report.issues.push({field:"video", step:"attach_video", reason:"partial", message:"Vidéo prête à télécharger. Aucun champ compatible trouvé."});
+      report.issues.push({field:"video", step:"attach_video", reason:"partial", message:"Vidéo prête à télécharger. Les photos sont prioritaires dans le formulaire."});
     }
   } catch (error) {
     report.issues.push(exceptionIssue("video", "attach_video", error instanceof Error ? error.message : "Export impossible."));
@@ -377,7 +418,8 @@ async function attachVehiclePhotos(vehicle: VehiclePayload, report: FillReport, 
   if (composer !== activeComposer || !isMarketplaceCreateUrl(location.href)) throw new Error("Le formulaire a changé.");
   input = await waitForPhotoFileInput(2000);
   if (!input) return { attached: 0, requested, inputFound: false, step: "find_photo_input" };
-  const previousThumbnails = countPhotoThumbnails();
+  if (readPhotoCounter()?.used) throw new Error("Les photos du formulaire ont changé. Vérifiez la fiche avant de continuer.");
+  const previousThumbnails = counter ? 0 : countPhotoThumbnails();
   const submitted = assignFilesToInput(input, uploads);
   const assigned = Math.min(files.length, submitted);
   if (uploads.length > files.length && submitted === uploads.length) report.filled.push("vidéo publicitaire transmise à Facebook (vérifiez son aperçu)");
@@ -390,8 +432,8 @@ async function attachVehiclePhotos(vehicle: VehiclePayload, report: FillReport, 
     };
   }
 
-  const totalThumbnails = await waitForPhotoThumbnails(previousThumbnails + assigned, 15000);
-  const thumbnails = Math.max(0, totalThumbnails - previousThumbnails);
+  const totalThumbnails = await waitForPhotoThumbnails(previousThumbnails + assigned, 15000, Boolean(counter));
+  const thumbnails = Math.min(assigned, Math.max(0, totalThumbnails - previousThumbnails));
   return {
     attached: assigned,
     requested,
@@ -792,24 +834,17 @@ async function fillForm(vehicle: VehiclePayload, composer: number): Promise<Fill
         if (!photoResult.inputFound) {
           report.issues.push(missingFieldIssue("photos", photoResult.step));
         } else if (photoResult.attached > 0) {
+          const confirmed = photoResult.thumbnails ?? 0;
           report.filled.push(
-            `${photoResult.attached} photo${photoResult.attached > 1 ? "s" : ""} transmise${photoResult.attached > 1 ? "s" : ""} à Facebook`,
+            `${confirmed}/${vehicle.photos.length} photos visibles dans le formulaire (${photoResult.attached} fichiers proposés)`,
           );
-          if (photoResult.attached < photoResult.requested) {
-            report.issues.push({
-              field: "photos",
-              step: photoResult.step,
-              reason: "partial",
-              message: `${photoResult.requested - photoResult.attached} photo(s) à ajouter manuellement (étape ${photoResult.step}).`,
-            });
-          }
           if ((photoResult.thumbnails ?? 0) < photoResult.attached) {
             report.issues.push({
               field: "photos",
               step: "verify_thumbnails",
               reason: "partial",
               message:
-                "Les photos ont été transmises, mais leurs aperçus ne sont pas tous confirmés. Vérifiez la zone Photos de Facebook avant de publier.",
+                `Seulement ${confirmed} aperçu(s) sur ${photoResult.attached} fichiers proposés. Vérifiez les photos dans Facebook avant de publier.`,
             });
           }
         } else {
@@ -968,7 +1003,7 @@ function getTabPublicationIntent(): string | null {
 }
 
 /** The canonical URL comes from the matched card; the browser may still be on /you/selling. */
-function confirmPublishedListing(vehicle: VehiclePayload, externalUrl: string) {
+function confirmPublishedListing(vehicle: VehiclePayload, externalUrl: string, automatic = false) {
   const itemId = extractFacebookMarketplaceItemId(externalUrl);
   if (!itemId) return;
   const canonicalUrl = `https://www.facebook.com/marketplace/item/${itemId}/`;
@@ -977,7 +1012,7 @@ function confirmPublishedListing(vehicle: VehiclePayload, externalUrl: string) {
 
   const retry = () => {
     confirmationUrl = null;
-    confirmPublishedListing(vehicle, canonicalUrl);
+    confirmPublishedListing(vehicle, canonicalUrl, automatic);
   };
   const { banner, status, actionButton } = mountAssistBanner(
     vehicle,
@@ -989,6 +1024,9 @@ function confirmPublishedListing(vehicle: VehiclePayload, externalUrl: string) {
   chrome.runtime.sendMessage(
     {
       type: "LISTING_CONFIRMED",
+      automatic,
+      intent: getTabPublicationIntent(),
+      startedAt: activePendingPublication?.startedAt,
       vehicleId: vehicle.id,
       externalUrl: canonicalUrl,
       externalId: itemId,
@@ -1021,12 +1059,7 @@ function confirmPublishedListing(vehicle: VehiclePayload, externalUrl: string) {
   );
 }
 
-/**
- * A stock/VIN match on the selling page is not proof of a new publication:
- * the same vehicle may already have an older listing. Require explicit
- * human confirmation before sending LISTING_CONFIRMED to the service worker.
- * No opening of the Facebook item page is required.
- */
+/** Include inferred links for conflict detection and manual confirmation only. */
 function getPublishedCandidatesFromCurrentPage(): Array<{
   externalUrl: string; title: string; text: string;
 }> {
@@ -1036,8 +1069,29 @@ function getPublishedCandidatesFromCurrentPage(): Array<{
   return [{
     externalUrl: href,
     title: document.title,
-    text: document.querySelector("main")?.textContent ?? "",
+    text: document.querySelector<HTMLElement>("main,[role=main]")?.innerText ?? "",
   }];
+}
+
+function isDirectRecentMatch(current: PendingPublication<VehiclePayload>, externalId: string) {
+  const selling = isMarketplaceSellingUrl(location.href);
+  if (!selling) {
+    // A public item, or a recommendation on it, may belong to another seller.
+    const main = document.querySelector<HTMLElement>("main,[role=main]");
+    if (!main || !isMarketplaceItemUrl(location.href) ||
+        main.querySelector('a[href*="/marketplace/item/"]')) return false;
+    const owned = Array.from(main.querySelectorAll<HTMLAnchorElement>('a[href*="/marketplace/edit"]')).some(a => {
+      const link = new URL(a.href, location.href);
+      return a.getClientRects().length && link.origin === location.origin &&
+        link.searchParams.get("listing_id") === externalId;
+    });
+    if (!owned) return false;
+  }
+  const direct = selling ? sellerListings(true) : getPublishedCandidatesFromCurrentPage();
+  const match = findPublishedListingForVehicle(current, direct);
+  if (match?.externalId !== externalId) return false;
+  const card = direct.find(row => extractFacebookMarketplaceItemId(row.externalUrl) === externalId);
+  return !!card && isFreshSellerPublication(card.text, current.publishClickedAt);
 }
 
 function promptPublishedListingConfirmation(
@@ -1091,6 +1145,9 @@ function promptPublishedListingConfirmation(
 
 function watchForPublishedListing(pending: PendingPublication<VehiclePayload>) {
   activePendingPublication = pending;
+  let candidate: string | undefined;
+  let offeredSellingPage = false;
+  let promptedForItem = false;
   if (publicationTimer !== null) window.clearInterval(publicationTimer);
   const timer = window.setInterval(() => {
     chrome.storage.local.get([PENDING_PUBLICATION_KEY], (result) => {
@@ -1122,7 +1179,35 @@ function watchForPublishedListing(pending: PendingPublication<VehiclePayload>) {
         current,
         getPublishedCandidatesFromCurrentPage(),
       );
-      if (match) promptPublishedListingConfirmation(current.vehicle, match.externalUrl);
+      if (!match) {
+        candidate = undefined;
+        if (!promptedForItem && isMarketplaceSellingUrl(location.href) &&
+            current.publishClickedAt && Date.now() - current.publishClickedAt > 7000) {
+          promptedForItem = true;
+          mountAssistBanner(current.vehicle,
+            "Aucune annonce unique reconnue. Ouvrez la bonne annonce dans cet onglet pour vérifier son stock ou son NIV. Vous pouvez aussi coller son lien dans Suivia.");
+        }
+        if (!offeredSellingPage && !isMarketplaceCreateUrl(location.href) &&
+            !isMarketplaceSellingUrl(location.href) && !isMarketplaceItemUrl(location.href)) {
+          offeredSellingPage = true;
+          mountAssistBanner(current.vehicle, "Ouvrez vos annonces pour retrouver le lien de la publication.", {
+            actionLabel: "Voir mes annonces", onAction: () => location.assign(MARKETPLACE_SELLING_URL),
+          });
+        }
+        return;
+      }
+      if (match.externalUrl === dismissedUrl) return;
+      // Wait for two identical observations while Facebook renders the seller list.
+      const fingerprint = [current.publishClickedAt, location.href, match.externalId].join("|");
+      if (candidate !== fingerprint) {
+        candidate = fingerprint;
+        return;
+      }
+      if (isDirectRecentMatch(current, match.externalId)) {
+        confirmPublishedListing(current.vehicle, match.externalUrl, true);
+      } else {
+        promptPublishedListingConfirmation(current.vehicle, match.externalUrl);
+      }
     });
   }, 850);
   publicationTimer = timer;
@@ -1160,9 +1245,10 @@ async function prepareMarketplaceForm(
 ) {
   mountAssistBanner(
     vehicle,
-    `Préparation de l’annonce et des ${Math.min(vehicle.photos?.length ?? 0, 20)} photo(s)…`,
+    `Préparation de l’annonce et des ${vehicle.photos?.length ?? 0} photo(s)…`,
   );
   watchForPublishedListing({ vehicle, startedAt });
+  void sendRuntimeMessage({ type: "REGISTER_PUBLICATION_TAB", vehicleId: vehicle.id, startedAt }).catch(() => {});
   const composer = ++activeComposer;
   const fillResult = await fillForm(vehicle, composer);
   if (composer !== activeComposer || confirmationUrl || !isMarketplaceCreateUrl(location.href)) return fillResult;
@@ -1182,8 +1268,9 @@ function beginPendingFlow(pending: PendingPublication<VehiclePayload>) {
     return;
   }
 
-  if (isMarketplaceItemUrl(window.location.href) ||
-      isMarketplaceSellingUrl(window.location.href)) {
+  const intent = getTabPublicationIntent();
+  if (isMarketplaceItemUrl(window.location.href) || isMarketplaceSellingUrl(window.location.href) ||
+      hasMatchingPublicationSessionIntent(recoverPendingPublicationClick(pending, intent), intent)) {
     watchForPublishedListing(pending);
     return;
   }

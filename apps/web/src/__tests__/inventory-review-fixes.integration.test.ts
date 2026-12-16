@@ -624,6 +624,15 @@ describe("revue inventaire — renouveler, retirer, périmés", { timeout: 30_00
     const onSaleData = await onSaleDetail.json();
     expect(onSaleDetail.status).toBe(200);
     expect(onSaleData.vehicle.id).toBe(onSaleVehicleId);
+    expect(onSaleData.vehicle.photoIds).toHaveLength(onSaleData.vehicle.photos.length);
+    for (const query of ["index=0&photoId=not-on-this-truck", "index=-1", "index=0abc"]) {
+      const missing = await extensionPhotosHandler(
+        makeRequest(`http://localhost/api/v1/extension/photos/${onSaleVehicleId}?${query}`, { headers }) as never,
+        { params: Promise.resolve({ vehicleId: onSaleVehicleId }) },
+      );
+      expect(missing.status).toBe(404);
+      expect((await missing.json()).code).toBe("PHOTO_NOT_FOUND");
+    }
 
     for (const id of [staleVehicleId, soldVehicleId, missingId]) {
       const detail = await extensionVehicleHandler(

@@ -171,6 +171,14 @@ export async function recordPublishedMarketplaceListing(input: {
         if (unchanged) {
           return { id: ownActiveId, alreadyExists: true as const };
         }
+        if (input.metadata?.source === "extension_auto" && (existing?.externalId || existing?.externalUrl)) {
+          throw new ListingGuardError(
+            409,
+            "Une autre annonce est déjà liée à ce véhicule. Vérifiez le lien dans Suivia.",
+            { listingId: ownActiveId },
+            ApiErrorCode.ACTIVE_LISTING_EXISTS,
+          );
+        }
         await tx.listing.update({
           where: { id: ownActiveId },
           data: {

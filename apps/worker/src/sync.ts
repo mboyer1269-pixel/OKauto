@@ -45,9 +45,9 @@ export async function runSyncSource(syncSourceId: string): Promise<SyncResult> {
       );
     }
 
-    if (source.adapter === "d2c") {
-      await enrichD2cGalleryPhotos(vehicles, source.organizationId);
-    }
+    const galleries = source.adapter === "d2c"
+      ? await loadD2cGalleries(vehicles, source.url)
+      : new Map<SyncVehicle, string[]>();
 
     let successCount = 0;
     let errorCount = 0;
@@ -241,8 +241,10 @@ export async function runSyncSource(syncSourceId: string): Promise<SyncResult> {
           );
         }
 
-        if (v.photos && v.photos.length > 0) {
-          await syncVehiclePhotos(vehicle.id, v.photos);
+        const gallery = galleries.get(v);
+        const images = gallery ?? v.photos;
+        if (images?.length) {
+          await syncVehiclePhotos(vehicle.id, images, Boolean(gallery));
         }
 
         successCount++;
@@ -541,57 +543,43 @@ async function fetchSyncInventory(
   };
 }
 
-async function enrichD2cGalleryPhotos(
-  vehicles: SyncVehicle[],
-  organizationId: string,
-) {
-  const vins = vehicles
-    .map((vehicle) => vehicle.vin)
-    .filter((vin): vin is string => Boolean(vin));
-  const storedVehicles = await prisma.vehicle.findMany({
-    where: { organizationId, vin: { in: vins } },
-    select: { vin: true, _count: { select: { photos: true } } },
-  });
-  const storedPhotoCounts = new Map(
-    storedVehicles.flatMap((vehicle) =>
-      vehicle.vin ? ([[vehicle.vin, vehicle._count.photos]] as const) : [],
-    ),
-  );
-  const candidates = vehicles.filter(
-    (vehicle) =>
-      vehicle.vin &&
-      vehicle.sourceUrl &&
-      (storedPhotoCounts.get(vehicle.vin) ?? 0) <= 1 &&
-      (vehicle.photos?.length ?? 0) <= 1,
-  );
+// A truck can arrive with six pictures and get its full gallery days later.
+// Recheck on each scheduled sync, even when the cover image hasn't changed.
+export async function loadD2cGalleries(vehicles: SyncVehicle[], inventoryUrl: string) {
+  const source = new URL(inventoryUrl);
+  const galleries = new Map<SyncVehicle, string[]>();
+  const candidates = vehicles.filter(v => v.vin && v.sourceUrl);
   let nextIndex = 0;
 
   await Promise.all(
-    Array.from({ length: Math.min(6, candidates.length) }, async () => {
+    Array.from({ length: Math.min(3, candidates.length) }, async () => {
       while (nextIndex < candidates.length) {
         const candidate = candidates[nextIndex++];
         try {
-          const response = await fetchTextLimited(candidate.sourceUrl!, {
+          const detail = new URL(candidate.sourceUrl!);
+          if (detail.origin !== source.origin || detail.protocol !== "https:" ||
+              detail.username || detail.password || !/-id\d+\.html$/i.test(detail.pathname)) continue;
+          const response = await fetchTextLimited(detail.href, {
             headers: BROWSER_HEADERS,
-            redirect: "follow",
+            redirect: "error",
           });
 
           const gallery = extractD2cDetailPhotos(
             response.body,
-            candidate.sourceUrl!,
+            detail.href,
+            candidate.vin!,
           );
-          if (gallery.length > (candidate.photos?.length ?? 0)) {
-            candidate.photos = gallery;
-          }
+          if (gallery.length) galleries.set(candidate, gallery);
         } catch (error) {
           console.warn(
-            `D2C gallery could not be loaded for VIN ${candidate.vin}:`,
+            "D2C gallery unavailable, preserving existing photos:",
             error,
           );
         }
       }
     }),
   );
+  return galleries;
 }
 
 function extractD2cVins(html: string): Set<string> {
@@ -690,17 +678,19 @@ async function notifySoldVehicles(
   }
 }
 
-async function syncVehiclePhotos(vehicleId: string, photoUrls: string[]) {
+async function syncVehiclePhotos(vehicleId: string, photoUrls: string[], fullGallery: boolean) {
   const incoming = [
     ...new Set(photoUrls.filter((url) => url.startsWith("https://"))),
-  ].slice(0, 20);
+  ].slice(0, fullGallery ? undefined : 20);
   if (incoming.length === 0) return;
 
   const existing = await prisma.vehiclePhoto.findMany({
     where: { vehicleId },
     orderBy: { sortOrder: "asc" },
-    select: { url: true },
+    select: { url: true, storageKey: true },
   });
+  // Don't discard manually uploaded files or shrink a gallery on a partial feed.
+  if (existing.some(photo => photo.storageKey)) return;
   if (existing.length > incoming.length) return;
   if (
     existing.length === incoming.length &&

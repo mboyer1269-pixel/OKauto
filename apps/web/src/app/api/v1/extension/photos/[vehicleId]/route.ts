@@ -22,8 +22,11 @@ export async function GET(
     const auth = authResult.auth;
 
     const { vehicleId } = await segmentData.params;
-    const parsedIndex = Number.parseInt(new URL(request.url).searchParams.get('index') ?? '0', 10);
-    const index = Number.isFinite(parsedIndex) && parsedIndex >= 0 ? parsedIndex : 0;
+    const params = new URL(request.url).searchParams;
+    const rawIndex = params.get('index') ?? '0';
+    if (!/^\d+$/.test(rawIndex)) return apiError(ApiErrorCode.PHOTO_NOT_FOUND, 404);
+    const index = Number(rawIndex);
+    const photoId = params.get('photoId');
     const vehicle = await prisma.vehicle.findFirst({
       where: {
         organizationId: auth.orgId,
@@ -32,12 +35,13 @@ export async function GET(
       select: {
         id: true,
         stockNumber: true,
-        photos: { orderBy: { sortOrder: 'asc' }, select: { url: true } },
+        photos: { orderBy: { sortOrder: 'asc' }, select: { id: true, url: true } },
       },
     });
 
     if (!vehicle) return apiError(ApiErrorCode.VEHICLE_NOT_FOUND, 404);
-    const photo = vehicle.photos[index];
+    // Reordering the gallery must never substitute another photo during a transfer.
+    const photo = photoId === null ? vehicle.photos[index] : vehicle.photos.find(p => p.id === photoId);
     if (!photo) return apiError(ApiErrorCode.PHOTO_NOT_FOUND, 404);
 
     const photoUrl = new URL(photo.url);
@@ -45,7 +49,7 @@ export async function GET(
       return apiError(ApiErrorCode.INSECURE_PHOTO_URL, 400);
     }
 
-    const upstream = await fetchPublicImage(photoUrl);
+    const upstream = await fetchPublicImage(photoUrl, AbortSignal.timeout(20000));
     if (!upstream) return apiError(ApiErrorCode.INSECURE_PHOTO_URL, 400);
     if (!upstream.ok) return apiError(ApiErrorCode.PHOTO_UNAVAILABLE, 502);
 

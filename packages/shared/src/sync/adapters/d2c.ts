@@ -250,14 +250,44 @@ function parseCard(card: string, detailUrls: Map<string, string>): SyncVehicle |
 /**
  * Extract the full-size gallery for a D2C vehicle detail page.
  *
- * D2C renders the same photo in multiple sizes. The `cb...` path is the
- * full-size asset used by the lightbox; photos are ordered by their numeric
- * gallery position and capped to Facebook Marketplace's 20-photo limit.
+ * The main slideshow is authoritative. New trucks sometimes have manufacturer
+ * images whose URLs contain no car ID. Only accept those on a verified page.
+ * Keep the complete gallery here, independently of the publication channel.
  */
-export function extractD2cDetailPhotos(html: string, sourceUrl: string): string[] {
+export function extractD2cDetailPhotos(html: string, sourceUrl: string, expectedVin?: string): string[] {
   const carId = /-id(\d+)\.html(?:[?#]|$)/i.exec(sourceUrl)?.[1];
   if (!carId) return [];
 
+  const pageUrl = parseAttributes(html.match(/<meta\b[^>]*\bproperty=["']og:url["'][^>]*>/i)?.[0]).content;
+  const pageVin = /"vehicleIdentificationNumber"\s*:\s*"([^"]+)"/i.exec(html)?.[1];
+  if (expectedVin && pageVin && pageVin.toUpperCase() !== expectedVin.toUpperCase()) return [];
+  if (pageUrl && pageUrl.match(/-id(\d+)\.html(?:[?#]|$)/i)?.[1] !== carId) return [];
+  const viewer = /<!--\s*OPEN PICTUREVIEWER\s*-->([\s\S]*?)<!--\s*CLOSE PICTUREVIEWER\s*-->/i.exec(html)?.[1];
+  if (viewer) {
+    const urls = new Set<string>();
+    const announced = Number(/\bphoto\s+1\s+(?:de|of)\s+(\d+)/i.exec(viewer)?.[1] ?? 0);
+    for (const [tag] of viewer.matchAll(/<a\b[^>]*>/gi)) {
+      const { rel, href } = parseAttributes(tag);
+      if (!rel?.startsWith('slider-lightbox[') || !href) continue;
+      try {
+        const url = new URL(href);
+        if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+            !/\.(?:jpe?g|png|webp)$/i.test(url.pathname)) continue;
+        const path = url.pathname.split('/');
+        const isDealer = url.hostname === 'imagescdn.d2cmedia.ca' && /^cb/i.test(path[1]) &&
+          path[3] === carId && /^[1-9]\d*$/.test(path[4]);
+        const isManufacturer = url.hostname === 'carimagescdn.d2cmedia.ca' &&
+          url.pathname.startsWith('/newcarimages/') && Boolean(pageVin && expectedVin && pageUrl) &&
+          new URL(pageUrl).origin === new URL(sourceUrl).origin;
+        if (isDealer || isManufacturer) urls.add(url.href);
+      } catch {
+        // An unusable slide must not replace a previously complete gallery.
+      }
+    }
+    if (announced && urls.size !== announced) return [];
+    if (urls.size) return [...urls];
+  }
+  // Older D2C templates have no marked viewer. Only use ID-bound photos.
   const photos = new Map<number, string>();
   const imageRegex =
     /https?:\\?\/\\?\/imagescdn\.d2cmedia\.ca\\?\/[^"'<>\s]+?\.(?:jpe?g|png|webp)(?:\?[^"'<>\s]*)?/gi;
@@ -281,7 +311,6 @@ export function extractD2cDetailPhotos(html: string, sourceUrl: string): string[
 
   return [...photos.entries()]
     .sort(([left], [right]) => left - right)
-    .slice(0, 20)
     .map(([, url]) => url);
 }
 

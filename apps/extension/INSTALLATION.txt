@@ -28,7 +28,14 @@ PRÉPARER UNE ANNONCE
 Dans Suivia, choisissez le véhicule puis « Publier sur Marketplace ».
 Dans Facebook, vérifiez le véhicule, le prix, le kilométrage, l’état,
 les photos et la vidéo. Complétez les champs manquants. Vous seul décidez
-de cliquer sur « Publier ». Confirmez ensuite la liaison de la bonne annonce.
+de cliquer sur « Publier ». Vérifiez le nombre de photos affichées. Si la
+galerie dépasse la limite de Facebook, les premières photos sont prioritaires.
+
+Gardez cet onglet ouvert après la publication. Suivia enregistre le lien
+quand une seule annonce récente correspond au stock ou au NIV du véhicule.
+Si Facebook revient à l’accueil, choisissez « Voir mes annonces ». Si la date
+est incertaine, vérifiez le lien et cliquez sur « Confirmer la liaison ».
+En cas de doute, vous pouvez toujours relier l’annonce depuis Suivia.
 
 Si vous fermez ou rechargez le formulaire avant de terminer, relancez la
 préparation depuis Suivia. L’extension évite de remplir un autre onglet.

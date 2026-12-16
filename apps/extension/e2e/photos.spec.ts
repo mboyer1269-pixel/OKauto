@@ -9,6 +9,11 @@ for (const scenario of [
   "denied",
   "partial",
   "no-previews",
+  "truck-17-retry",
+  "truck-22-cap-20",
+  "truck-22-cap-25",
+  "truck-22-replace",
+  "truck-6-of-17",
 ] as const) {
   test(`photo transfer: ${scenario}`, async ({ page }) => {
     test.setTimeout(60000);
@@ -33,6 +38,14 @@ for (const scenario of [
       <button id="publish">Publier</button>
     `);
     await page.evaluate((mode) => {
+      const count = mode.startsWith("truck-22") ? 22 : mode.startsWith("truck-") ? 17 : 2;
+      const limit = mode.endsWith("cap-25") ? 25 : 20;
+      const counter = document.createElement("div");
+      if (mode.startsWith("truck-")) {
+        counter.textContent = `Photos · 0 / ${limit}`;
+        document.body.prepend(counter);
+      }
+      const attempts = new Map<number, number>();
       const pending = {
         vehicle: {
           id: "fixture",
@@ -42,7 +55,8 @@ for (const scenario of [
           description: "Fixture",
           interiorColor: "Jet Black",
           bodyStyle: "VUS",
-          photos: ["one", "two"],
+          photos: Array.from({ length: count }, (_, i) => `photo-${i}`),
+          photoIds: Array.from({ length: count }, (_, i) => `truck-${i}`),
         },
         startedAt: Date.now(),
       };
@@ -64,6 +78,7 @@ for (const scenario of [
         const input = event.target as HTMLInputElement;
         if (input.id !== "photos") return;
         state.received = Array.from(input.files ?? []).map((file) => file.name);
+        counter.textContent = `Photos · ${mode === "truck-6-of-17" ? 6 : state.received.length} / ${limit}`;
         for (const file of mode === "no-previews"
           ? []
           : Array.from(input.files ?? [])) {
@@ -104,11 +119,25 @@ for (const scenario of [
             },
           },
           sendMessage: (
-            message: { type: string; index: number },
+            message: { type: string; index: number; photoId: string; vehicleId: string },
             callback: (result: object) => void,
           ) => {
             if (message.type !== "GET_VEHICLE_PHOTO") {
               callback({ success: true });
+              return;
+            }
+            if (message.vehicleId !== "fixture" || message.photoId !== `truck-${message.index}`) {
+              callback({ success: false, error: "Wrong vehicle or photo" });
+              return;
+            }
+            const attempt = (attempts.get(message.index) ?? 0) + 1;
+            attempts.set(message.index, attempt);
+            if (mode === "truck-17-retry" && message.index === 5 && attempt === 1) {
+              callback({ success: false, retryable: true });
+              return;
+            }
+            if (mode === "truck-22-replace" && message.index === 3) {
+              callback({ success: false, retryable: false });
               return;
             }
             if (mode === "replaced-input" && message.index === 0) {
@@ -145,6 +174,7 @@ for (const scenario of [
       (
         window as unknown as {
           runFill: () => Promise<{
+            filled: string[];
             issues: { field: string; message: string }[];
           }>;
         }
@@ -165,7 +195,20 @@ for (const scenario of [
       expect(intent?.publishClickedAt).toBeGreaterThanOrEqual(intent?.startedAt);
     }
     await expect(page.locator('[role=option][data-selected=yes]')).toHaveCount(2);
-    if (scenario === "denied") {
+    if (scenario.startsWith("truck-")) {
+      const count = scenario.startsWith("truck-22") ? 22 : 17;
+      const expected = Array.from({ length: count }, (_, i) => `${i}.png`)
+        .filter(name => scenario !== "truck-22-replace" || name !== "3.png")
+        .slice(0, scenario.endsWith("cap-25") ? 25 : 20);
+      expect(received).toEqual(expected);
+      const visible = scenario === "truck-6-of-17" ? 6 : expected.length;
+      expect(report.filled.join(" ")).toContain(`${visible}/${count} photos visibles`);
+      const issues = report.issues.filter(i => i.field === "photos").map(i => i.message).join(" ");
+      if (scenario === "truck-6-of-17") expect(issues).toContain("6 aperçu");
+      if (scenario === "truck-22-replace") expect(issues).toContain("fiche : 4");
+      if (count > expected.length) expect(issues).toContain("20 photos sur les 22");
+      if (visible === count) expect(issues).toBe("");
+    } else if (scenario === "denied") {
       expect(received).toEqual([]);
       expect(report.issues).toEqual(
         expect.arrayContaining([
