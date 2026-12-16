@@ -94,7 +94,7 @@ export function handleApiError(err: unknown) {
     return apiError(ApiErrorCode.INVALID_JSON, 400);
   }
   if (err instanceof ZodError) {
-    return apiError(ApiErrorCode.VALIDATION_ERROR, 400, err.errors);
+    return apiError(ApiErrorCode.VALIDATION_ERROR, 400, err.issues);
   }
   if (err instanceof Error && isUniqueConstraintError(err)) {
     return apiError(ApiErrorCode.CONFLICT_UNIQUE, 409);

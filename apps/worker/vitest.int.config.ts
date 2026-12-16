@@ -14,7 +14,7 @@ export default defineConfig(({ mode }) => {
       include: ["src/**/__tests__/**/*.test.ts"],
       exclude: ["src/**/__tests__/**/*.unit.test.ts"],
       fileParallelism: false,
-      poolOptions: { forks: { singleFork: true } },
+      maxWorkers: 1,
       globalSetup: ["../../packages/database/test/global-setup.ts"],
     },
   };

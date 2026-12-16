@@ -6,8 +6,8 @@ export function extractFacebookMarketplaceItemId(
     const hostname = url.hostname.toLowerCase();
     const isFacebookHost =
       hostname === "facebook.com" || hostname.endsWith(".facebook.com");
-    if (!isFacebookHost) return null;
-    const match = url.pathname.match(/^\/marketplace\/item\/(\d+)\/?/i);
+    if (!isFacebookHost || url.protocol !== "https:" || url.port || url.username || url.password) return null;
+    const match = url.pathname.match(/^\/marketplace\/item\/(\d+)\/?$/i);
     return match?.[1] ?? null;
   } catch {
     return null;
@@ -60,10 +60,12 @@ export function isSuiviaWebOrigin(origin?: string | null): boolean {
   if (!origin) return false;
   try {
     const url = new URL(origin);
+    if (url.origin !== origin) return false;
     if (url.origin === "https://suivia.ca") return true;
     if (url.origin === "http://localhost:3000") return true;
     return (
       url.protocol === "https:" &&
+      !url.port &&
       /^[a-z0-9-]+\.suivia\.ca$/i.test(url.hostname)
     );
   } catch {

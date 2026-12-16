@@ -20,7 +20,10 @@ import {
   type ListingLocale,
   onSaleListingVehicleWhere,
 } from "@okauto/shared";
-import { onSaleInventoryWhere, staleUnseenVehicleIds } from "@/lib/on-sale-query";
+import {
+  onSaleInventoryWhere,
+  staleUnseenVehicleIds,
+} from "@/lib/on-sale-query";
 
 function money(value: unknown): number {
   if (value == null) return 0;
@@ -53,7 +56,8 @@ function advertisedForVehicle(
         acExciseFee: money(organization.acExciseFee),
       },
       {
-        freightFee: vehicle.freightFee == null ? null : money(vehicle.freightFee),
+        freightFee:
+          vehicle.freightFee == null ? null : money(vehicle.freightFee),
         pdiFee: vehicle.pdiFee == null ? null : money(vehicle.pdiFee),
         adminFee: vehicle.adminFee == null ? null : money(vehicle.adminFee),
         acExciseFee:
@@ -66,63 +70,73 @@ function advertisedForVehicle(
 export async function getPublishQueue(organizationId: string, userId: string) {
   const staleUnseenIds = await staleUnseenVehicleIds(organizationId);
   const onSaleWhere = onSaleListingVehicleWhere(staleUnseenIds);
-  const [organization, monthListings, vehicles, staleCount, activeListings, clientPresentCount] =
-    await Promise.all([
-      prisma.organization.findUnique({ where: { id: organizationId } }),
-      prisma.listing.count({
-        where: {
-          organizationId,
-          userId,
-          listedAt: { gte: startOfCalendarMonth() },
-          status: { in: ["ACTIVE", "STALE", "REMOVED", "SOLD"] },
+  const [
+    organization,
+    membership,
+    monthListings,
+    vehicles,
+    staleCount,
+    activeListings,
+    clientPresentCount,
+  ] = await Promise.all([
+    prisma.organization.findUnique({ where: { id: organizationId } }),
+    prisma.organizationMember.findFirst({ where: { organizationId, userId } }),
+    prisma.listing.count({
+      where: {
+        organizationId,
+        userId,
+        platform: "facebook_marketplace",
+        listedAt: { gte: startOfCalendarMonth() },
+      },
+    }),
+    prisma.vehicle.findMany({
+      where: {
+        organizationId,
+        ...onSaleWhere,
+        listings: {
+          none: { status: "ACTIVE", platform: "facebook_marketplace" },
         },
-      }),
-      prisma.vehicle.findMany({
-        where: {
-          organizationId,
-          ...onSaleWhere,
-          listings: { none: { status: "ACTIVE", userId } },
-        },
-        include: {
-          photos: { where: { isPrimary: true }, take: 1 },
-        },
-        orderBy: { createdAt: "asc" },
-        take: 120,
-      }),
-      prisma.listing.count({
-        where: { organizationId, userId, status: "STALE" },
-      }),
-      prisma.listing.findMany({
-        where: {
-          organizationId,
-          userId,
-          status: "ACTIVE",
-          vehicle: onSaleListingVehicleWhere(staleUnseenIds),
-        },
-        include: {
-          vehicle: {
-            select: {
-              id: true,
-              year: true,
-              make: true,
-              model: true,
-              trim: true,
-              stockNumber: true,
-              price: true,
-              photos: { where: { isPrimary: true }, take: 1 },
-            },
+      },
+      include: {
+        photos: { where: { isPrimary: true }, take: 1 },
+      },
+      orderBy: { createdAt: "asc" },
+      take: 120,
+    }),
+    prisma.listing.count({
+      where: { organizationId, userId, status: "STALE" },
+    }),
+    prisma.listing.findMany({
+      where: {
+        organizationId,
+        userId,
+        status: "ACTIVE",
+        vehicle: onSaleListingVehicleWhere(staleUnseenIds),
+      },
+      include: {
+        vehicle: {
+          select: {
+            id: true,
+            year: true,
+            make: true,
+            model: true,
+            trim: true,
+            stockNumber: true,
+            price: true,
+            photos: { where: { isPrimary: true }, take: 1 },
           },
         },
-        orderBy: { listedAt: "asc" },
-      }),
-      prisma.vehicle.count({
-        where: { organizationId, status: "PENDING" },
-      }),
-    ]);
+      },
+      orderBy: { listedAt: "asc" },
+    }),
+    prisma.vehicle.count({
+      where: { organizationId, status: "PENDING" },
+    }),
+  ]);
 
   const monthlyLimit = resolveMonthlyListingLimit({
-    organizationMarketplaceLimit:
-      organization?.marketplaceMonthlyVehicleLimit,
+    memberLimit: membership?.marketplaceMonthlyVehicleLimit,
+    organizationMarketplaceLimit: organization?.marketplaceMonthlyVehicleLimit,
     organizationMonthlyLimit: organization?.monthlyListingLimit,
   });
   const renewalDays =
@@ -200,8 +214,7 @@ export async function getPublishQueue(organizationId: string, userId: string) {
       renewalCount: listing.renewalCount,
       externalUrl: listing.externalUrl,
       daysLive: Math.floor(
-        (Date.now() -
-          (listing.lastRenewedAt ?? listing.listedAt).getTime()) /
+        (Date.now() - (listing.lastRenewedAt ?? listing.listedAt).getTime()) /
           86_400_000,
       ),
       vehicle: listing.vehicle,
@@ -268,43 +281,44 @@ export async function getDirectorStats(organizationId: string) {
   ]);
 
   const monthlyLimit = resolveMonthlyListingLimit({
-    organizationMarketplaceLimit:
-      organization?.marketplaceMonthlyVehicleLimit,
+    organizationMarketplaceLimit: organization?.marketplaceMonthlyVehicleLimit,
     organizationMonthlyLimit: organization?.monthlyListingLimit,
   });
   const renewalDays =
     organization?.listingRenewalDays ?? DEFAULT_LISTING_RENEWAL_DAYS;
 
   const memberIds = members.map((member) => member.userId);
-  const [weekGroups, monthGroups, statusGroups, lastGroups] = await Promise.all([
-    prisma.listing.groupBy({
-      by: ["userId"],
-      where: { organizationId, listedAt: { gte: weekAgo } },
-      _count: { _all: true },
-    }),
-    prisma.listing.groupBy({
-      by: ["userId"],
-      where: { organizationId, listedAt: { gte: monthStart } },
-      _count: { _all: true },
-    }),
-    prisma.listing.groupBy({
-      by: ["userId", "status"],
-      where: {
-        organizationId,
-        status: { in: ["ACTIVE", "STALE"] },
-      },
-      _count: { _all: true },
-    }),
-    memberIds.length === 0
-      ? Promise.resolve(
-          [] as Array<{ userId: string; _max: { listedAt: Date | null } }>,
-        )
-      : prisma.listing.groupBy({
-          by: ["userId"],
-          where: { organizationId, userId: { in: memberIds } },
-          _max: { listedAt: true },
-        }),
-  ]);
+  const [weekGroups, monthGroups, statusGroups, lastGroups] = await Promise.all(
+    [
+      prisma.listing.groupBy({
+        by: ["userId"],
+        where: { organizationId, listedAt: { gte: weekAgo } },
+        _count: { _all: true },
+      }),
+      prisma.listing.groupBy({
+        by: ["userId"],
+        where: { organizationId, listedAt: { gte: monthStart } },
+        _count: { _all: true },
+      }),
+      prisma.listing.groupBy({
+        by: ["userId", "status"],
+        where: {
+          organizationId,
+          status: { in: ["ACTIVE", "STALE"] },
+        },
+        _count: { _all: true },
+      }),
+      memberIds.length === 0
+        ? Promise.resolve(
+            [] as Array<{ userId: string; _max: { listedAt: Date | null } }>,
+          )
+        : prisma.listing.groupBy({
+            by: ["userId"],
+            where: { organizationId, userId: { in: memberIds } },
+            _max: { listedAt: true },
+          }),
+    ],
+  );
 
   const weekByUser = Object.fromEntries(
     weekGroups.map((row) => [row.userId, row._count._all]),
@@ -387,7 +401,8 @@ export async function getDirectorStats(organizationId: string) {
     ).length,
     clientPresentCount,
     memberStats: memberStats.sort(
-      (a, b) => b.monthListings - a.monthListings || b.weekListings - a.weekListings,
+      (a, b) =>
+        b.monthListings - a.monthListings || b.weekListings - a.weekListings,
     ),
     agingWithoutListing: agingWithoutListing.map((vehicle) => ({
       ...vehicle,
@@ -474,38 +489,45 @@ export async function buildOrganizationCatalogCsv(organizationId: string) {
 }
 
 export async function getTodayQueue(organizationId: string, userId: string) {
-  const [organization, membership, monthListings, vehicles] = await Promise.all([
-    prisma.organization.findUnique({ where: { id: organizationId } }),
-    prisma.organizationMember.findFirst({
-      where: { organizationId, userId },
-    }),
-    prisma.listing.findMany({
-      where: {
-        organizationId,
-        userId,
-        platform: "facebook_marketplace",
-        listedAt: { gte: startOfCalendarMonth() },
-      },
-      select: { id: true },
-    }),
-    prisma.vehicle.findMany({
-      where: { organizationId, ...(await onSaleInventoryWhere(organizationId)) },
-      include: {
-        photos: { orderBy: { sortOrder: "asc" } },
-        listings: {
-          where: { status: "ACTIVE" },
-          include: { user: { select: { name: true } } },
+  const [organization, membership, monthListings, vehicles] = await Promise.all(
+    [
+      prisma.organization.findUnique({ where: { id: organizationId } }),
+      prisma.organizationMember.findFirst({
+        where: { organizationId, userId },
+      }),
+      prisma.listing.findMany({
+        where: {
+          organizationId,
+          userId,
+          platform: "facebook_marketplace",
+          listedAt: { gte: startOfCalendarMonth() },
         },
-      },
-      orderBy: { createdAt: "asc" },
-      take: 200,
-    }),
-  ]);
+        select: { id: true },
+      }),
+      prisma.vehicle.findMany({
+        where: {
+          organizationId,
+          ...(await onSaleInventoryWhere(organizationId)),
+          listings: {
+            none: { status: "ACTIVE", platform: "facebook_marketplace" },
+          },
+        },
+        include: {
+          photos: { orderBy: { sortOrder: "asc" } },
+          listings: {
+            where: { status: "ACTIVE", platform: "facebook_marketplace" },
+            include: { user: { select: { name: true } } },
+          },
+        },
+        orderBy: { createdAt: "asc" },
+        take: 200,
+      }),
+    ],
+  );
 
   const monthlyLimit = resolveMonthlyListingLimit({
     memberLimit: membership?.marketplaceMonthlyVehicleLimit,
-    organizationMarketplaceLimit:
-      organization?.marketplaceMonthlyVehicleLimit,
+    organizationMarketplaceLimit: organization?.marketplaceMonthlyVehicleLimit,
     organizationMonthlyLimit: organization?.monthlyListingLimit,
   });
   const used = monthListings.length;
@@ -521,7 +543,9 @@ export async function getTodayQueue(organizationId: string, userId: string) {
   const excluded: Array<{ vehicleId: string; reason: string }> = [];
 
   for (const vehicle of vehicles) {
-    const others = vehicle.listings.filter((listing) => listing.userId !== userId);
+    const others = vehicle.listings.filter(
+      (listing) => listing.userId !== userId,
+    );
     const blockers: string[] = [];
     if (vehicle.price == null) blockers.push("Prix de vente requis.");
     const scored = scoreVehicleForToday({
@@ -576,18 +600,23 @@ export async function getTodayQueue(organizationId: string, userId: string) {
   };
 }
 
-export function listingHealthPayload(listing: {
-  status: string;
-  priceAtListing: unknown;
-  marketplacePrice?: unknown;
-  listedAt: Date;
-  lastRenewedAt?: Date | null;
-  staleSince?: Date | null;
-  vehicle: { price: unknown };
-}) {
+export function listingHealthPayload(
+  listing: {
+    status: string;
+    priceAtListing: unknown;
+    marketplacePrice?: unknown;
+    listedAt: Date;
+    lastRenewedAt?: Date | null;
+    staleSince?: Date | null;
+    vehicle: { price: unknown };
+  },
+  renewalDays = DEFAULT_LISTING_RENEWAL_DAYS,
+) {
   const health = getListingHealth({
+    renewalDays,
     status: listing.status,
-    vehiclePrice: listing.vehicle.price == null ? null : money(listing.vehicle.price),
+    vehiclePrice:
+      listing.vehicle.price == null ? null : money(listing.vehicle.price),
     marketplacePrice:
       listing.marketplacePrice == null ? null : money(listing.marketplacePrice),
     priceAtListing:
@@ -621,7 +650,11 @@ export async function previewMetaCatalog(organizationId: string) {
     metaCatalogStateForDemo: organization.metaCatalogStateForDemo,
   };
   const included: string[] = [];
-  const excluded: Array<{ vehicleId: string; title: string; reasons: string[] }> = [];
+  const excluded: Array<{
+    vehicleId: string;
+    title: string;
+    reasons: string[];
+  }> = [];
   const warnings: Array<{ vehicleId: string; warnings: string[] }> = [];
   const sampleRows: Array<Record<string, string>> = [];
 
@@ -655,7 +688,9 @@ export async function previewMetaCatalog(organizationId: string) {
       dealer,
     );
     const check = validateMetaVehicleRow(row);
-    const title = [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(" ");
+    const title = [vehicle.year, vehicle.make, vehicle.model]
+      .filter(Boolean)
+      .join(" ");
     if (check.excluded.length) {
       excluded.push({ vehicleId: vehicle.id, title, reasons: check.excluded });
       continue;

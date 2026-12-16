@@ -1,6 +1,6 @@
 {
   "name": "@okauto/extension",
-  "version": "0.3.10",
+  "version": "0.3.13",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,9 @@
     "test:unit": "vitest run",
     "test:int": "vitest run --passWithNoTests src/**/*.int.test.ts",
     "lint": "eslint .",
-    "test:browser": "pnpm build && playwright test"
+    "test:browser": "pnpm build && playwright test && pnpm test:bridge",
+    "test:installed": "node e2e/installed.mjs",
+    "test:bridge": "node e2e/web-start.mjs viewport && node e2e/web-start.mjs no-key && node e2e/web-start.mjs ignored-option"
   },
   "dependencies": {
     "@okauto/shared": "workspace:*"
@@ -24,7 +26,7 @@
     "eslint": "^9.17.0",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.19.1",
-    "vite": "^6.0.6",
-    "vitest": "^2.1.8"
+    "vite": "6.4.6",
+    "vitest": "4.1.12"
   }
 }

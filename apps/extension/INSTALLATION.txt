@@ -1,0 +1,37 @@
+SUIVIA AUTO — EXTENSION POUR GOOGLE CHROME
+
+Conservez une seule extension Suivia active. Chaque personne utilise sa propre
+clé Suivia. Aucune clé n’est incluse dans ce dossier.
+
+PREMIÈRE INSTALLATION SUR ORDINATEUR
+
+1. Extrayez tout le ZIP dans un dossier que vous conserverez.
+2. Dans la barre d’adresse de Chrome, ouvrez chrome://extensions
+3. Activez le mode développeur et cliquez sur « Charger l’extension non
+   empaquetée ». Sélectionnez le dossier qui contient manifest.json.
+4. Dans Suivia, ouvrez « Mon extension » et créez une clé pour cet ordinateur.
+5. Dans Chrome, ouvrez Suivia depuis le menu des extensions, puis « Réglages ».
+   Vérifiez l’adresse https://suivia.ca, collez votre clé personnelle et
+   cliquez sur « Enregistrer et connecter ». Gardez cette clé confidentielle.
+6. Actualisez les onglets Suivia et Facebook.
+
+MISE À JOUR D’UNE EXTENSION DÉJÀ INSTALLÉE
+
+Extrayez le ZIP. Copiez tout le contenu extrait dans le dossier Suivia déjà
+chargé dans Chrome, en remplaçant les fichiers du même nom. Gardez le même
+chemin pour conserver les réglages. Dans chrome://extensions, cliquez sur
+« Recharger » sur la fiche Suivia. Actualisez ensuite Suivia et Facebook.
+Vérifiez la version sur la fiche de l’extension ou dans ses réglages.
+
+PRÉPARER UNE ANNONCE
+
+Dans Suivia, choisissez le véhicule puis « Publier sur Marketplace ».
+Dans Facebook, vérifiez le véhicule, le prix, le kilométrage, l’état,
+les photos et la vidéo. Complétez les champs manquants. Vous seul décidez
+de cliquer sur « Publier ». Confirmez ensuite la liaison de la bonne annonce.
+
+Si vous fermez ou rechargez le formulaire avant de terminer, relancez la
+préparation depuis Suivia. L’extension évite de remplir un autre onglet.
+
+Ce ZIP s’installe manuellement. Sur un ordinateur géré par votre entreprise,
+la politique Chrome peut nécessiter l’intervention de votre administrateur.

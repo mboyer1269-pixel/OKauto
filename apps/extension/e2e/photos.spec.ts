@@ -52,6 +52,14 @@ for (const scenario of [
         received: string[];
       };
       state.received = [];
+      let selectedControl: HTMLElement | null = null;
+      document.addEventListener("click", event => {
+        const target = event.target as HTMLElement;
+        const control = target.closest<HTMLElement>('[role="combobox"]');
+        if (control) selectedControl = control;
+        const option = target.closest<HTMLElement>('[role="option"]');
+        if (option && selectedControl) selectedControl.textContent = option.textContent;
+      });
       document.addEventListener("change", (event) => {
         const input = event.target as HTMLInputElement;
         if (input.id !== "photos") return;

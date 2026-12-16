@@ -74,7 +74,9 @@ describe("extension version and telemetry wiring", () => {
         "utf8",
       ),
     ) as { version: string };
-    expect(manifest.version).toBe("0.3.10");
+    const pkg = JSON.parse(readFileSync(resolve(__dirname, "../../package.json"), "utf8"));
+    expect(manifest.version).toBe(pkg.version);
+    expect(manifest).not.toHaveProperty("externally_connectable");
   });
 
   it("reports missing fields through the existing events endpoint", () => {

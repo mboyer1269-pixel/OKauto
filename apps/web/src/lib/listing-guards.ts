@@ -2,6 +2,7 @@ import { Prisma, prisma } from "@okauto/database";
 import {
   ApiErrorCode,
   apiErrorMessageFr,
+  isOnSaleVehicle,
   remainingListingSlots,
   resolveMonthlyListingLimit,
   startOfCalendarMonth,
@@ -83,6 +84,21 @@ async function prepareListingCreate(
   ctx: ListingCreateGuardContext,
 ): Promise<ListingCreatePrepared> {
   await lockListingCreateRows(tx, ctx);
+
+  // A sale or sync may have committed after the route's initial read.
+  // Recheck availability while holding the vehicle lock before creating a listing.
+  const vehicle = await tx.vehicle.findUniqueOrThrow({
+    where: { id: ctx.vehicleId },
+    include: { syncSource: true },
+  });
+  if (!isOnSaleVehicle(vehicle)) {
+    throw new ListingGuardError(
+      409,
+      apiErrorMessageFr(ApiErrorCode.VEHICLE_NOT_AVAILABLE),
+      {},
+      ApiErrorCode.VEHICLE_NOT_AVAILABLE,
+    );
+  }
 
   const teamActive = await tx.listing.findFirst({
     where: {

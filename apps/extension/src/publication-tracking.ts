@@ -1,4 +1,4 @@
-import { extractFacebookMarketplaceItemId, facebookMarketplaceItemUrl } from "@okauto/shared";
+import { extractFacebookMarketplaceItemId, facebookMarketplaceItemUrl } from "@okauto/shared/src/extension";
 
 
 /** A click is an intent, not proof that Facebook accepted the listing. */
@@ -205,21 +205,15 @@ export function isPendingPublicationFresh(
 export function isMarketplaceCreateUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    return /(^|\.)facebook\.com$/i.test(url.hostname) &&
-      url.pathname.startsWith('/marketplace/create');
+    return url.origin === "https://www.facebook.com" &&
+      /^\/marketplace\/create\/vehicle\/?$/i.test(url.pathname);
   } catch {
     return false;
   }
 }
 
 export function isMarketplaceItemUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return /(^|\.)facebook\.com$/i.test(url.hostname) &&
-      /^\/marketplace\/item\/[^/]+/i.test(url.pathname);
-  } catch {
-    return false;
-  }
+  return extractFacebookMarketplaceItemId(value) !== null;
 }
 
 export function isMarketplaceSellingUrl(value: string): boolean {

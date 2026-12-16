@@ -46,6 +46,7 @@ const nextConfig: NextConfig = {
     ];
   },
   webpack: (config, { isServer }) => {
+    if (process.env.SUIVIA_DISABLE_WEBPACK_CACHE === '1') config.cache = false;
     // BullMQ exports an optional Valkey Glide adapter that Suivia does not use.
     // Excluding it keeps production bundles deterministic without adding a
     // second Redis client implementation.

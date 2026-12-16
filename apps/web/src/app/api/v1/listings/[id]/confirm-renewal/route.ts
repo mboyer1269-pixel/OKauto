@@ -10,15 +10,23 @@ export const POST = withAuth(async (request, { auth, params }) => {
       organizationId: auth.orgId,
       ...(hasMinRole(auth.role, "MANAGER") ? {} : { userId: auth.sub }),
     },
-    include: { vehicle: true },
+    include: {
+      vehicle: true,
+      organization: { select: { listingRenewalDays: true } },
+    },
   });
   if (!listing) return errorResponse("Annonce introuvable", 404);
 
+  const renewalDays = listing.organization.listingRenewalDays;
   const health = getListingHealth({
+    renewalDays,
     status: listing.status,
-    vehiclePrice: listing.vehicle.price == null ? null : Number(listing.vehicle.price),
+    vehiclePrice:
+      listing.vehicle.price == null ? null : Number(listing.vehicle.price),
     marketplacePrice:
-      listing.marketplacePrice == null ? null : Number(listing.marketplacePrice),
+      listing.marketplacePrice == null
+        ? null
+        : Number(listing.marketplacePrice),
     priceAtListing:
       listing.priceAtListing == null ? null : Number(listing.priceAtListing),
     listedAt: listing.listedAt,
@@ -49,6 +57,6 @@ export const POST = withAuth(async (request, { auth, params }) => {
 
   return jsonResponse({
     ...updated,
-    message: "Renouvellement enregistré. Prochain rappel dans 7 jours.",
+    message: `Renouvellement enregistré. Prochain rappel dans ${renewalDays} jour${renewalDays > 1 ? "s" : ""}.`,
   });
 });

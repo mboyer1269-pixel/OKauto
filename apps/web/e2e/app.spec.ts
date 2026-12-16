@@ -55,9 +55,16 @@ test.describe("Suivia Auto", () => {
     ).toHaveAttribute("href", "/demande-acces");
   });
 
-  test("login page shows demo credentials", async ({ page }) => {
+  test("demo credentials are only displayed in development", async ({ page }) => {
     await page.goto("/login");
-    await expect(page.getByText("owner@demo.okauto.local")).toBeVisible();
+    const demo = page.getByText("owner@demo.okauto.local");
+    if (process.env.SUIVIA_E2E_BUILT === "1") {
+      await expect(page.locator('input[type="email"]')).toBeVisible();
+      await expect(demo).toHaveCount(0);
+      await expect(page.getByText("Demo1234!")).toHaveCount(0);
+    } else {
+      await expect(demo).toBeVisible();
+    }
     await expect(
       page.getByLabel("SUIVIA AUTO").locator("visible=true").first(),
     ).toBeVisible();

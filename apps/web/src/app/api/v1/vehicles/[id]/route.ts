@@ -1,8 +1,11 @@
 import { prisma } from "@okauto/database";
-import { ApiErrorCode, normalizeVin, updateVehicleSchema } from "@okauto/shared";
+import { ApiErrorCode, updateVehicleSchema } from "@okauto/shared";
 import { withAuth, jsonResponse, apiError, parseBody } from "@/lib/api";
 import { createAuditLog } from "@/lib/auth";
-import { notifySoldVehicle } from "@/lib/services";
+import {
+  updateVehicleInTransaction,
+  validateVehicleAssignee,
+} from "@/lib/vehicle-mutations";
 
 export const GET = withAuth(async (_request, { auth, params }) => {
   const vehicle = await prisma.vehicle.findFirst({
@@ -31,19 +34,9 @@ export const PATCH = withAuth(async (request, { auth, params }) => {
   const body = await parseBody<unknown>(request);
   const data = updateVehicleSchema.parse(body);
 
-  const existing = await prisma.vehicle.findFirst({
-    where: { id: params!.id, organizationId: auth.orgId },
-  });
-  if (!existing) return apiError(ApiErrorCode.VEHICLE_NOT_FOUND, 404);
-
-  const wasSold = existing.status !== "SOLD" && data.status === "SOLD";
-  const vinChanged =
-    data.vin !== undefined &&
-    normalizeVin(data.vin ?? "") !== normalizeVin(existing.vin ?? "");
-
-  const vehicle = await prisma.vehicle.update({
-    where: { id: params!.id },
-    data: {
+  const vehicle = await prisma.$transaction(async (tx) => {
+    await validateVehicleAssignee(auth.orgId, data.assignedToId, tx);
+    return updateVehicleInTransaction(tx, auth.orgId, params!.id, {
       vin: data.vin,
       stockNumber: data.stockNumber,
       year: data.year,
@@ -70,28 +63,8 @@ export const PATCH = withAuth(async (request, { auth, params }) => {
       notes: data.notes,
       assignedToId: data.assignedToId === null ? null : data.assignedToId,
       includeCarfaxSourceUrl: data.includeCarfaxSourceUrl,
-      ...(vinChanged
-        ? {
-            vinDecodedAt: null,
-            vinDecodedVin: null,
-            vinDecodedFields: [],
-            vinDecodeAttempts: 0,
-            vinDecodeError: null,
-            vinDecodeLastAttemptAt: null,
-          }
-        : {}),
-      soldAt: wasSold
-        ? new Date()
-        : data.status === "SOLD"
-          ? existing.soldAt
-          : undefined,
-    },
-    include: { photos: true, assignedTo: { select: { id: true, name: true } } },
+    });
   });
-
-  if (wasSold) {
-    await notifySoldVehicle(vehicle.id, auth.orgId);
-  }
 
   await createAuditLog({
     organizationId: auth.orgId,

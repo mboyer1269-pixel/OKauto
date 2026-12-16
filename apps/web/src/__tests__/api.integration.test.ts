@@ -446,6 +446,42 @@ describe("API route handlers", () => {
     expect(res.status).toBe(401);
   });
 
+  it("isolates Marketplace from other channels and records concurrent removals once", async () => {
+    const { userId } = await prisma.apiKey.findUniqueOrThrow({ where: { id: extensionApiKeyId } });
+    const vehicle = await prisma.vehicle.create({
+      data: { organizationId: dealerOrganizationId, make: "Test", model: "Removal", year: 2025,
+        stockNumber: `REM-${Date.now()}`, mileage: 500, price: 22000 },
+    });
+    try {
+      const data = { organizationId: dealerOrganizationId, vehicleId: vehicle.id, userId };
+      const other = await prisma.listing.create({ data: { ...data, platform: "other" } });
+      const headers = { "X-API-Key": extensionApiKey };
+      const inventory = await extensionInventoryHandler(makeRequest(
+        `http://localhost/api/v1/extension?search=${vehicle.stockNumber}`, { headers },
+      ) as never);
+      expect((await inventory.json()).vehicles[0].hasActiveListing).toBe(false);
+      const remove = (listingId?: string) => extensionEventHandler(makeRequest(
+        "http://localhost/api/v1/extension/events", {
+          method: "POST", headers,
+          body: JSON.stringify({ eventType: "listing_removed", vehicleId: vehicle.id, listingId }),
+        },
+      ) as never);
+      expect((await remove()).status).toBe(400);
+      expect((await remove(other.id)).status).toBe(404);
+      const listing = await prisma.listing.create({ data });
+      const results = await Promise.all([remove(listing.id), remove(listing.id)]);
+      expect(results.map((result) => result.status)).toEqual([200, 200]);
+      const saved = await prisma.listing.findUniqueOrThrow({
+        where: { id: listing.id }, include: { events: true },
+      });
+      expect(saved.status).toBe("REMOVED");
+      expect(saved.removedAt).toBeTruthy();
+      expect(saved.events).toHaveLength(1);
+    } finally {
+      await prisma.vehicle.delete({ where: { id: vehicle.id } });
+    }
+  });
+
   it("records a published Marketplace URL from the extension idempotently", async () => {
     const request = () =>
       makeRequest("http://localhost/api/v1/extension/events", {

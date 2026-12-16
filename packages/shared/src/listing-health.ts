@@ -8,6 +8,7 @@ export interface ListingHealthInput {
   listedAt: Date | string;
   lastRenewedAt?: Date | string | null;
   now?: Date;
+  renewalDays?: number;
 }
 
 export interface ListingPriceMismatch {
@@ -41,7 +42,12 @@ export function getListingHealth(input: ListingHealthInput): ListingHealth {
   const active = input.status === "ACTIVE";
 
   let priceMismatch: ListingPriceMismatch | null = null;
-  if (active && listedPrice != null && vehiclePrice != null && listedPrice !== vehiclePrice) {
+  if (
+    active &&
+    listedPrice != null &&
+    vehiclePrice != null &&
+    listedPrice !== vehiclePrice
+  ) {
     priceMismatch = {
       from: listedPrice,
       to: vehiclePrice,
@@ -51,12 +57,16 @@ export function getListingHealth(input: ListingHealthInput): ListingHealth {
 
   return {
     priceMismatch,
-    renewDue: active && daysSinceFreshness >= RENEW_AFTER_DAYS,
+    renewDue:
+      active && daysSinceFreshness >= (input.renewalDays ?? RENEW_AFTER_DAYS),
     daysSinceFreshness,
   };
 }
 
-export function hoursSince(from: Date | string | null | undefined, now = new Date()): number | null {
+export function hoursSince(
+  from: Date | string | null | undefined,
+  now = new Date(),
+): number | null {
   if (!from) return null;
   const start = from instanceof Date ? from : new Date(from);
   return Math.max(0, Math.floor((now.getTime() - start.getTime()) / 3_600_000));

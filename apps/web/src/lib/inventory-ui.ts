@@ -4,6 +4,7 @@ export type MarketplaceStatus = "never" | "active" | "renew" | "sold";
 
 export interface InventoryListingSummary {
   status?: string;
+  health?: { renewDue: boolean };
   listedAt?: string | null;
   lastRenewedAt?: string | null;
 }
@@ -49,6 +50,7 @@ export function marketplaceStatus(
   if (vehicle.status === "SOLD") return "sold";
   const listing = vehicle.listings?.find((item) => item.status === "ACTIVE");
   if (!listing) return "never";
+  if (listing.health) return listing.health.renewDue ? "renew" : "active";
   const reference = listing.lastRenewedAt ?? listing.listedAt;
   if (!reference) return "active";
   const start = new Date(reference);
@@ -66,14 +68,19 @@ export const MARKETPLACE_LABEL: Record<MarketplaceStatus, string> = {
 export function completeness(vehicle: InventoryVehicleLike): {
   score: number;
   percent: number;
-  parts: { photos: boolean; description: boolean; build: boolean; price: boolean };
+  parts: {
+    photos: boolean;
+    description: boolean;
+    build: boolean;
+    price: boolean;
+  };
 } {
   const parts = {
     photos: Boolean(vehicle.photos?.some((photo) => photo.url)),
     description: Boolean(vehicle.description?.trim()),
     build: Boolean(
       vehicle.trim &&
-        (vehicle.engine || vehicle.transmission || vehicle.drivetrain),
+      (vehicle.engine || vehicle.transmission || vehicle.drivetrain),
     ),
     price: vehicle.price != null && vehicle.price !== "",
   };
@@ -82,12 +89,7 @@ export function completeness(vehicle: InventoryVehicleLike): {
 }
 
 export type SavedView =
-  | "all"
-  | "ready"
-  | "renew"
-  | "nophoto"
-  | "aged"
-  | "nobuild";
+  "all" | "ready" | "renew" | "nophoto" | "aged" | "nobuild";
 
 export const SAVED_VIEWS: Array<{ id: SavedView; label: string }> = [
   { id: "all", label: "Tous" },

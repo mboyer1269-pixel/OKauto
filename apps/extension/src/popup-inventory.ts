@@ -1,4 +1,4 @@
-import { normalizeVin } from "@okauto/shared";
+import { normalizeVin } from "@okauto/shared/src/extension";
 
 export type PopupVehicle = {
   id: string;
@@ -45,10 +45,11 @@ export function filterVehicles<T extends PopupVehicle>(
 
   return vehicles.filter((vehicle) => {
     if (vehicleSearchHaystack(vehicle).includes(lowered)) return true;
+    if (!compact) return false;
     if (vehicle.vin && normalizeVin(vehicle.vin).includes(compact)) return true;
     if (
       vehicle.stockNumber &&
-      vehicle.stockNumber.toUpperCase().includes(compact)
+      vehicle.stockNumber.replace(/[\s-]/g, "").toUpperCase().includes(compact)
     ) {
       return true;
     }

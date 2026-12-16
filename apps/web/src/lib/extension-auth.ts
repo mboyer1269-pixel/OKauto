@@ -3,7 +3,7 @@ import { authenticateApiKey } from "./auth";
 import { apiError } from "./api";
 
 export async function authenticateExtensionApiKey(apiKey: string | null) {
-  if (!apiKey) {
+  if (typeof apiKey !== "string" || !apiKey.trim()) {
     return {
       ok: false as const,
       response: apiError(ApiErrorCode.API_KEY_REQUIRED, 401),

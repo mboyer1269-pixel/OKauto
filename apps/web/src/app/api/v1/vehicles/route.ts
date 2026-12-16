@@ -7,6 +7,8 @@ import {
 } from "@okauto/shared";
 import { onSaleInventoryWhere } from "@/lib/on-sale-query";
 import { withAuth, jsonResponse, parseBody } from "@/lib/api";
+import { listingHealthPayload } from "@/lib/sales-ops";
+import { validateVehicleAssignee } from "@/lib/vehicle-mutations";
 import { createAuditLog } from "@/lib/auth";
 
 export const GET = withAuth(async (request, { auth }) => {
@@ -103,13 +105,26 @@ export const GET = withAuth(async (request, { auth }) => {
     take: query.limit,
   };
 
-  const [vehicles, total] = await Promise.all([
+  const [vehicles, total, organization] = await Promise.all([
     prisma.vehicle.findMany(vehicleQuery),
     prisma.vehicle.count({ where }),
+    prisma.organization.findUnique({
+      where: { id: auth.orgId },
+      select: { listingRenewalDays: true },
+    }),
   ]);
 
   return jsonResponse({
-    vehicles,
+    vehicles: vehicles.map((vehicle) => ({
+      ...vehicle,
+      listings: vehicle.listings.map((listing) => ({
+        ...listing,
+        health: listingHealthPayload(
+          { ...listing, vehicle },
+          organization?.listingRenewalDays,
+        ),
+      })),
+    })),
     pagination: {
       page: query.page,
       limit: query.limit,
@@ -129,6 +144,7 @@ export const POST = withAuth(async (request, { auth }) => {
     vinDecodedFields: data.vinDecodedFields,
   });
 
+  await validateVehicleAssignee(auth.orgId, data.assignedToId);
   const vehicle = await prisma.vehicle.create({
     data: {
       organizationId: auth.orgId,
@@ -147,6 +163,8 @@ export const POST = withAuth(async (request, { auth }) => {
       description: data.description,
       features: data.features ?? [],
       status: data.status ?? "AVAILABLE",
+      soldAt: data.status === "SOLD" ? new Date() : null,
+      includeCarfaxSourceUrl: data.includeCarfaxSourceUrl,
       fuelType: data.fuelType,
       transmission: data.transmission,
       drivetrain: data.drivetrain,

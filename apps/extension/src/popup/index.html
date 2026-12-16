@@ -262,8 +262,8 @@
       <div class="tab active" data-tab="inventory">Inventaire</div>
       <div class="tab" data-tab="settings">Réglages</div>
     </div>
+    <div id="error" class="error" role="alert" style="display: none"></div>
     <div id="tab-inventory" class="content">
-      <div id="error" class="error" style="display: none"></div>
       <label for="vehicle-search">Rechercher par stock ou NIV</label>
       <input
         class="search"
@@ -278,6 +278,7 @@
         </button>
       </div>
       <div id="vehicle-list"></div>
+      <button type="button" id="load-more" class="btn-secondary" hidden>Afficher la suite</button>
       <div id="loading" class="status">Chargement de l’inventaire…</div>
     </div>
     <div id="tab-settings" class="content" style="display: none">
@@ -294,7 +295,7 @@
         </button>
       </div>
       <p class="compliance" style="margin-top: 12px">
-        Extension 0.3.10 — assistance seulement. Vérifiez chaque annonce avant
+        Extension <span id="extension-version"></span> — assistance seulement. Vérifiez chaque annonce avant
         de publier. Relier mes annonces lit vos publications dans l’onglet
         Facebook connecté (NIV, puis stock, puis titre à confirmer).
       </p>
